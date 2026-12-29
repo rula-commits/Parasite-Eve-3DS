@@ -1,0 +1,152 @@
+# Parasite Eve for New Nintendo 3DS: build kit
+
+This kit builds a native New 3DS version of Parasite Eve that plays from your own
+US discs. It downloads the public source of
+[khasinski/parasite-eve-pc](https://github.com/khasinski/parasite-eve-pc), adds a
+3DS layer, and makes a `.3dsx`.
+
+**There is no ready-made game here.** The kit contains no game data, no copy of
+the port's source, and no built file. Please do not ask for them.
+
+This is version "test 12". It has not been played from start to finish yet.
+
+![The touch screen: map, fight, save slots, and extras](docs/touch-screens.png)
+
+*Shown with made-up letters and window art. In the game, they come from your discs.*
+
+## What it does
+
+- Uses both screens. The touch screen shows a map while you explore, gauges and
+  large buttons in fights, and the game's own menus to tap.
+- Draws a sharper picture (640x448, shrunk to the screen).
+- Shows depth with the 3D slider up.
+- Shows up to 60 pictures a second by drawing one halfway between each two. The
+  game itself still runs at 30.
+- Shortens black fades of up to one second, as around doors, to half.
+- Saves anywhere while exploring, in five slots.
+- Adds optional extras, all off at first.
+
+## Build
+
+You need a New 3DS or New 3DS XL with Luma3DS and the Homebrew Launcher.
+
+**Windows**
+
+1. Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) with its
+   default folder, `C:\devkitPro`.
+2. Double-click `build.bat`.
+
+**Linux and macOS**
+
+1. Install devkitPro with the `3ds-dev` group, Python 3, Git, and CMake.
+2. Run `python3 build.py`.
+
+The result is `out/parasite-eve.3dsx`.
+
+The kit has been built on Linux with libraries compiled from devkitPro's public
+source, using GCC 13 and GCC 15. `build.bat` and the devkitPro installers have not
+been tested yet, so please open an issue if they fail.
+
+## Play
+
+1. Copy `parasite-eve.3dsx` to `sdmc:/3ds/`.
+2. Create the folder `sdmc:/parasite-eve/`.
+3. Copy the `.cue` and `.bin` files of both of your US discs into it. Keep the
+   file names, because each `.cue` names its `.bin`. CHD files do not work here.
+4. Start it from the Homebrew Launcher.
+
+Sound needs `sdmc:/3ds/dspfirm.cdc`, which the DSP1 app makes from your own
+console. Without it the game should run silently.
+
+| 3DS | PlayStation |
+| --- | --- |
+| B, A, Y, X | Cross, Circle, Square, Triangle |
+| L, R, ZL, ZR | L1, R1, L2, R2 |
+| Circle pad, D-pad | Left stick, D-pad |
+| L + R + ZL + ZR + START + SELECT | Title screen (the game's own shortcut) |
+| Options, then Quit game | Quit |
+
+The opening movie is skipped. To see it, put an empty file named
+`show-intro.txt` in `sdmc:/parasite-eve/`.
+
+## The 3D screen
+
+Push the 3D slider up. Characters, painted foreground pieces, the floor, and text
+then stand at different depths. The rooms are paintings, so walls and furniture stay
+flat. The sharp picture is off while 3D is on, because the screen cannot do both, and
+it comes back when the slider is down. Movies have no depth.
+
+## Saving anywhere
+
+Tap Save, load while exploring to use one of five slots. On the title screen, tap
+Load a slot. A slot holds what a normal save holds: loading it starts the saved room
+again, and a fight in progress is not kept. The slots are the files
+`quicksave_0.pec` to `quicksave_4.pec` in `sdmc:/parasite-eve/`. The game's own
+save points and memory cards work as before.
+
+## Extras
+
+Tap Options, then Extras. These features come from the port's own mods folder.
+With all of them off, the game plays as the original.
+
+| Switch | What it does |
+| --- | --- |
+| Always run | Hold the run button to walk instead |
+| Walk and run speed | 1.5x to 2.5x while exploring |
+| Skip talking | Hold Y, R, or L to turn pages quickly. Questions still wait for you |
+| Speed up scenes | 2x or 3x while you hold the same button |
+| Sewer, Chrysler maps | Maps that fill in as you explore. Tap the map to see the room instead |
+| Hidden item sparkles | A glint near hidden items and passages |
+| Stacks up to 99 | One bag slot holds up to 99 of a medicine or other consumable |
+| Key items apart | Key items leave the bag for a list of their own |
+| Keep the bag sorted | Sorts the bag by itself |
+| Random fights | Two times, four times, at every chance, or none |
+
+Maps, stacks, and key items are kept with your saves. **Copy
+`sdmc:/parasite-eve/memory-cards/` somewhere safe before you first use them.**
+
+## If something goes wrong
+
+Open an issue with these files from `sdmc:/parasite-eve/`:
+
+- `log.txt`: speed figures and events (`log-1.txt` and `log-2.txt` are the runs before)
+- `crash.txt` and `messages.txt`: written when the game stops with an error
+- `stuck.txt`: written when the game freezes for six seconds
+- `chip.bin`: written when the graphics chip stops answering
+
+After a screen full of text, also send the newest file in `sdmc:/luma/dumps/arm11/`.
+Never send disc files.
+
+## What is in the kit
+
+| File | Job |
+| --- | --- |
+| `build.py` | Downloads, patches, compiles, and packs |
+| `scripts/sources.py` | Lists the files to compile |
+| `scripts/make_loop.py` | Cuts the main loop out of the downloaded source |
+| `port/gpu_3ds.c`, `port/ps1.v.pica` | PlayStation graphics on the 3DS graphics chip |
+| `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
+| `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
+| `port/touch_3ds.c` | Touch screen in the style of the game's windows |
+| `port/extras_3ds.c` | Switches for the port's optional features |
+| `port/mdec_3ds.c` | Fast movie picture decoder, on two processor cores |
+| `port/disc_3ds.c` | Disc reads with a cache and read-ahead |
+| `port/main_3ds.c` | Finds the discs and starts the game |
+| `port/selftest_3ds.c` | Checks the renderer, movie decoder, and disc reads without game data |
+
+The kit always downloads the same revision of the port, `adea150`, and the
+revisions of PsyZ and SDL that belong to it.
+
+## Licences
+
+- The files in this kit are under the [MIT licence](LICENSE).
+- [parasite-eve-pc](https://github.com/khasinski/parasite-eve-pc) has no
+  open-source licence, so its authors keep their rights. Keep what you build for
+  yourself.
+- PsyZ, which the port uses, is under MPL 2.0. Its `decomp` folder is MIT, and its
+  own licence file names parts without a licence.
+- SDL, libctru, and citro3d are under the zlib licence.
+- Parasite Eve belongs to Square Enix. This project is not connected with
+  Square Enix, Nintendo, or the authors of the port.
+
+Thanks to khasinski and the port's contributors, and to devkitPro.

@@ -1,0 +1,11 @@
+work/
+out/
+__pycache__/
+# never upload builds or game files
+*.3dsx
+*.cia
+*.elf
+*.bin
+*.cue
+*.chd
+*.iso

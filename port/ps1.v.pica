@@ -1,0 +1,29 @@
+; Places PS1 vertices. Positions and texture coordinates arrive in 1/16 units.
+; The fourth colour byte is how far the right eye sees the corner to the side,
+; 128 for not at all; rowx.z is zero for the left eye.
+.fvec rowx, rowy, uvs
+.constf k(0.0, 1.0, -0.5, 0.0039215686)
+.out opos position
+.out otc0 texcoord0
+.out oclr color
+.alias ipos v0
+.alias iuv  v1
+.alias icol v2
+.proc main
+	mov r0.xy, ipos.xy
+	mov r0.z, icol.w
+	mov r0.w, k.y
+	dp4 opos.x, rowx, r0
+	dp4 opos.y, rowy, r0
+	mov opos.z, k.z
+	mov opos.w, k.y
+	mov r1, uvs
+	mul r2.xy, r1.xy, iuv.xy
+	add r2.xy, r1.zw, r2.xy
+	mov otc0.xy, r2.xy
+	mov otc0.zw, k.xy
+	mul r3, k.wwww, icol
+	mov r3.w, k.y
+	mov oclr, r3
+	end
+.end

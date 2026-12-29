@@ -1,0 +1,15 @@
+# Checks that the kit still builds with devkitPro. It keeps no built file,
+# because the port that the kit downloads has no licence to share builds.
+name: Build check
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends git python3 cmake make
+      - run: python3 build.py
+      - run: python3 build.py --selftest
