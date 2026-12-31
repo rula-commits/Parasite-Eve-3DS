@@ -76,6 +76,9 @@ def patch(game):
         # Where each packet stands in the sorted list, for the 3D screen.
         ('third_party/psyz/psyz/src/psyz/libgpu.c', r'(// fast path for 32-bit systems\n)(\s+while \(1\) \{\n\s+if \(env->len > 0\) \{\n[^}]*\})', r'\1        Port_ListStart();\2 else Port_ListPlace(env);', 1),
         ('third_party/psyz/psyz/src/psyz/libgpu.c', r'static void GPU_Enqueue\(u_long\* packets\) \{', 'void Port_ListStart(void);\nvoid Port_ListPlace(const void*);\nstatic void GPU_Enqueue(u_long* packets) {', 1),
+        # Memory for what only other machines use: finer corners for all shapes, and a queue of commands. 20 MB more for textures.
+        ('third_party/psyz/psyz/src/psyz/libgte.c', r'65536u /\* PC-side skins', '1024u /* PC-side skins', 1),
+        ('third_party/psyz/psyz/src/psyz/libgpu.c', r'static u_long queue_buf\[0x100000\];', 'static u_long queue_buf[0x8000];', 1),
         # A finished picture goes to the screen at once, and room loads are timed.
         # A save counts only once it has been read back from the card.
         ('mods/host/pe_extension_store.c', r'if\(ok\)ok=pe_profile_replace\(temp,path\);if\(!ok\)', 'if(ok)ok=pe_profile_replace(temp,path);if(ok)ok=Port_SameFile(path,bytes,total);if(!ok)', 1),
@@ -178,7 +181,7 @@ def main():
         jobs += [(os.path.join(game, s), gameinc + modinc + libinc) for s in mod_sources()]
         jobs += [(port(n), gameinc + modinc + libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('extras_3ds.c', 'place_3ds.c', 'camera_3ds.c')]
         jobs += [(port(n), gameinc + libinc + ['-I' + gen, '-I' + os.path.join(KIT, 'port'), '-DPE_VERSION="3ds"'] + (['-DTOUCH_TEST'] if args.touchtest else [])) for n in ('main_3ds.c', 'touch_3ds.c', 'depth_3ds.c', 'fine_3ds.c')]
-    stamp = os.path.getmtime(os.path.join(KIT, 'port', 'port_3ds.h'))
+    stamp = max(os.path.getmtime(port(n)) for n in os.listdir(os.path.join(KIT, 'port')) if n.endswith(('.h', '.inc')))
     if args.touchtest or args.showcase:
         stamp = time.time()
     todo, objs = [], []

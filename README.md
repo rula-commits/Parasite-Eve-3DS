@@ -8,7 +8,8 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 22". It has not been played from start to finish yet.
+This is version "test 25". It has been tested in an emulator only, not yet on a
+console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
 
@@ -143,8 +144,8 @@ put an empty file named `whole-dots.txt` in `sdmc:/parasite-eve/`.
 
 ## HD textures
 
-A DuckStation texture pack for Parasite Eve can replace the textures of characters
-and objects. This kit contains no such pack.
+A DuckStation texture pack for Parasite Eve can replace the textures of characters,
+objects and rooms. This kit contains no such pack.
 
 1. Extract the pack on a computer.
 2. Open `tools/hd-textures.html` from this kit in Chrome or Edge, and choose the
@@ -155,6 +156,8 @@ and objects. This kit contains no such pack.
 
 Pictures are used if their names start with `texpage-P4`, `texpage-P8`, `texupload-P4`,
 or `texupload-P8`. The page lists the others. A texture appears after a moment, and some keep their original look, because their colours must fit exactly.
+The game keeps each room's original brightness and tint, also when the pack is a little darker.
+The files of a large pack can take up to 2 GB on the SD card.
 To switch it off, rename the folder `hd`.
 
 ## If something goes wrong

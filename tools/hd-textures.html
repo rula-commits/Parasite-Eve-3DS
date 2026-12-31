@@ -28,7 +28,7 @@ code { font: 14px ui-monospace, monospace; overflow-wrap: anywhere; }
 <body>
 <main>
 <h1>HD textures for the 3DS</h1>
-<p>Version 2. Turns a DuckStation texture pack for Parasite Eve into files that the 3DS version can read. It makes every picture twice the original size, which is the most the 3DS screen can show.</p>
+<p>Version 3. Turns a DuckStation texture pack for Parasite Eve into files that the 3DS version can read. It makes every picture twice the original size, which is the most the 3DS screen can show.</p>
 <p class="soft">Everything stays on this computer. Use Chrome or Edge, and extract the pack's RAR or ZIP first.</p>
 <ol>
 <li><h2>1. Choose the pack's folder</h2>
@@ -120,11 +120,32 @@ function pack(d, w, h) { // RGBA to the 3DS's 16 bits: 5 red, 5 green, 5 blue, 1
 }
 async function shrink(p) { // in parts of at most 256 by 256 of the game's dots
   const w = p.w * 2, h = p.h * 2;
-  const image = await createImageBitmap(p.file, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", colorSpaceConversion: "none" });
-  const canvas = new OffscreenCanvas(w, h), c = canvas.getContext("2d", { willReadFrequently: true });
+  let image = await createImageBitmap(p.file, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const by = image.width / w;
+  if (by < 1 || by % 1 || image.height !== h * by) { // an unusual size
+    image.close();
+    image = await createImageBitmap(p.file, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", colorSpaceConversion: "none" });
+  }
+  const W = image.width, canvas = new OffscreenCanvas(W, image.height), c = canvas.getContext("2d", { willReadFrequently: true });
   c.drawImage(image, 0, 0);
   image.close();
-  return p.parts.map(q => pack(c.getImageData((q.x - p.x) * 2, (q.y - p.y) * 2, q.w * 2, q.h * 2).data, q.w * 2, q.h * 2));
+  let d = c.getImageData(0, 0, W, canvas.height).data;
+  if (W !== w) { // each new dot is the average of its own dots only: a tile's edge must not take from its neighbour
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let v = 0; v < by; v++) for (let i = ((y * by + v) * W + x * by) * 4, end = i + by * 4; i < end; i += 4) { const k = d[i + 3]; r += d[i] * k; g += d[i + 1] * k; b += d[i + 2] * k; a += k; }
+      const o = (y * w + x) * 4;
+      if (a) { out[o] = r / a; out[o + 1] = g / a; out[o + 2] = b / a; out[o + 3] = a / (by * by); }
+    }
+    d = out;
+  }
+  if (p.parts.length === 1) return [pack(d, w, h)];
+  return p.parts.map(q => {
+    const qw = q.w * 2, qh = q.h * 2, part = new Uint8ClampedArray(qw * qh * 4), ox = (q.x - p.x) * 2, oy = (q.y - p.y) * 2;
+    for (let y = 0; y < qh; y++) { const from = ((oy + y) * w + ox) * 4; part.set(d.subarray(from, from + qw * 4), y * qw * 4); }
+    return pack(part, qw, qh);
+  });
 }
 function split(p) {
   p.parts = [];

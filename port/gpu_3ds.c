@@ -46,7 +46,8 @@ typedef struct {
     s16 x0, y0, x1, y1;
     u32 first, count;
     u8 blend;
-    u16 tw, th;
+    u16 tw, th, ox, oy; // the texture's size and place, in the game's dots
+    u8 hd; // 1: an HD texture, 2: one that is taken dot by dot
 } Batch;
 
 typedef struct {
@@ -57,7 +58,8 @@ typedef struct {
     s16 next;       // hash chain
     u8 depth;
     bool live, has_mem;
-    u8 hd, hd_state; // 1 + its place among the HD textures; 1: looked for already
+    u16 hd;
+    u8 hd_state; // hd: 1 + its place among the HD textures; 1: looked for already
     u32 changed;    // submit number of its last change
     u8 fast;        // 1 + its place in video memory, 0: none
     float busy;     // dots drawn with it a picture, lately
@@ -211,14 +213,17 @@ static bool interp_on;
 static s16 move_x[6], move_y[6]; // from a shape's place to halfway from the last picture
 static bool moving;
 
+static u16 pick[4]; // what the texture for the next shape covers of its page: size and place
+static u8 pick_hd;
+static bool flat_shape; // a rectangle in the sharp picture: one dot of an HD texture for each dot of the screen
 static void Record(C3D_Tex* tex, int tw, int th, int blend, int x0, int y0, int x1, int y1,
                    const Vtx* v, int n) {
     if (nverts + n > MAX_VERTS || nbatches >= MAX_BATCHES - 1) Gpu3ds_Submit(false);
     Batch* b = nbatches ? &cur_batches[nbatches - 1] : NULL;
-    if (!b || b->tex != tex || b->blend != blend || b->x0 != x0 || b->y0 != y0 || b->x1 != x1 ||
+    if (!b || b->tex != tex || b->blend != blend || b->hd != (tex ? pick_hd : 0) || b->x0 != x0 || b->y0 != y0 || b->x1 != x1 ||
         b->y1 != y1) {
         b = &cur_batches[nbatches++];
-        *b = (Batch){tex, (s16)x0, (s16)y0, (s16)x1, (s16)y1, nverts, 0, (u8)blend, (u16)tw, (u16)th};
+        *b = (Batch){tex, (s16)x0, (s16)y0, (s16)x1, (s16)y1, nverts, 0, (u8)blend, (u16)tw, (u16)th, tex ? pick[2] : 0, tex ? pick[3] : 0, tex ? pick_hd : 0};
     }
     memcpy(&vbuf[vcur][nverts], v, n * sizeof(Vtx));
     if (interp_on) {
@@ -353,6 +358,7 @@ static void BlitToChip(int x, int y, int w, int h, const u16* src, int stride) {
             FillStage(s, src + by * stride + bx, stride, bw, bh);
             Vtx q[6];
             Quad(q, x + bx, y + by, x + bx + bw, y + by + bh, 0, 0, bw, bh, 128, 128, 128);
+            pick[2] = pick[3] = 0; pick_hd = 0;
             Record(&s->tex, 512, 256, B_RAW, x + bx, y + by, x + bx + bw, y + by + bh, q, 6);
             s->last_frame = frame_no; // Record may have started a new list
         }
@@ -424,8 +430,11 @@ static void NoFast(TexEntry* e) {
     if (e->fast) fast[e->fast - 1].of = NULL;
     e->fast = 0;
 }
-static C3D_Tex* HdOf(TexEntry* e);
+#define PICK_ALL (pick[0] = pick[1] = 256, pick[2] = pick[3] = 0, pick_hd = 0)
+static C3D_Tex* HdOf(TexEntry* e, const Vtx* v, int n);
+static bool Gpu3ds_HasHd(void);
 static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to draw from
+    PICK_ALL;
     float dots = 0;
     for (int i = 0; i + 2 < n; i += 3) {
         float a = (float)(v[i + 1].x - v[i].x) * (v[i + 2].y - v[i].y) - (float)(v[i + 2].x - v[i].x) * (v[i + 1].y - v[i].y);
@@ -434,7 +443,7 @@ static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to dra
     if (dots > 71680) dots = 71680;
     e->busy += dots * 0.125f;
     g_port.drawn_dots += (u32)dots;
-    if (e->hd) { C3D_Tex* t = HdOf(e); if (t) return t; }
+    if (e->hd) { C3D_Tex* t = HdOf(e, v, n); if (t) return t; }
     if (!e->fast || fast[e->fast - 1].stale) return &e->tex;
     g_port.fast_dots += (u32)dots;
     fast[e->fast - 1].last_frame = frame_no;
@@ -698,12 +707,17 @@ static TexEntry* GetTexture(u16 tpage, u16 clut, int variant, u64 want) {
 }
 
 #include "hd_3ds.inc"
-static C3D_Tex* HdOf(TexEntry* e) {
-    HdTex* h = &hd[e->hd - 1];
-    if (!h->ready) return NULL;
+static C3D_Tex* HdOf(TexEntry* e, const Vtx* v, int n) {
+    HdTex* h = HdFor(e, v, n);
+    if (!h) return NULL;
     h->last_frame = frame_no;
+    pick[0] = (u16)(h->tex.width / 2); pick[1] = (u16)(h->tex.height / 2);
+    pick[2] = (u16)h->x; pick[3] = (u16)h->y;
+    pick_hd = flat_shape ? 2 : 1;
     return &h->tex;
 }
+static bool Gpu3ds_HasHd(void) { return hd_count + hd_sents > 0 && hd_file[0]; }
+static void HdUsed(TexEntry* e) { for (int i = e->hd; i; i = hd[i - 1].next) if (hd[i - 1].last_frame + 1 >= frame_no) hd[i - 1].last_frame = frame_no; }
 
 int Gpu3ds_TexturesInUse(void) {
     int n = 0;
@@ -768,11 +782,12 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             PrepareArea();
             e->last_frame = frame_no;
             moving = pending_move;
-            Record(Fastest(e, v, n), 256, 256, B_OPAQUE, x0, y0, x1, y1, v, n);
+            C3D_Tex* t = Fastest(e, v, n);
+            Record(t, pick[0], pick[1], B_OPAQUE, x0, y0, x1, y1, v, n);
             moving = false;
             e->last_frame = frame_no;
             if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
-            if (e->hd && hd[e->hd - 1].ready) hd[e->hd - 1].last_frame = frame_no;
+            if (e->hd) HdUsed(e);
         }
     }
     if (kinds & 2) {
@@ -782,11 +797,12 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             if (abr == 3)
                 for (int i = 0; i < n; i++) v[i].r >>= 2, v[i].g >>= 2, v[i].b >>= 2;
             moving = pending_move;
-            Record(Fastest(e, v, n), 256, 256, modes[abr], x0, y0, x1, y1, v, n);
+            C3D_Tex* t = Fastest(e, v, n);
+            Record(t, pick[0], pick[1], modes[abr], x0, y0, x1, y1, v, n);
             moving = false;
             e->last_frame = frame_no;
             if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
-            if (e->hd && hd[e->hd - 1].ready) hd[e->hd - 1].last_frame = frame_no;
+            if (e->hd) HdUsed(e);
         }
     }
 }
@@ -1133,9 +1149,10 @@ int Draw_PushPrim(u_long* words, int max_len) {
         s16 x0 = (s16)(Unit(fx[0]) + ofs_x * SUB), x1 = (s16)(Unit(fx[1]) + ofs_x * SUB), y0 = (s16)(Unit(fy[0]) + ofs_y * SUB), y1 = (s16)(Unit(fy[1]) + ofs_y * SUB);
         q[0].x = q[2].x = q[5].x = x0; q[1].x = q[3].x = q[4].x = x1;
         q[0].y = q[1].y = q[3].y = y0; q[2].y = q[4].y = q[5].y = y1;
+        int hair = view_zoom > 1.01f && Gpu3ds_HasHd() ? SUB / 4 : 1; // smoothing takes from half a dot further
         for (int i = 0; textured && i < 6; i++) { // a hair inside, so that no dot is taken from the next tile
-            q[i].u += i == 0 || i == 2 || i == 5 ? 1 : -1;
-            q[i].v += i == 0 || i == 1 || i == 3 ? 1 : -1;
+            q[i].u += i == 0 || i == 2 || i == 5 ? hair : -hair;
+            q[i].v += i == 0 || i == 1 || i == 3 ? hair : -hair;
         }
         if (fine) gx = (s16)xy / 8, gy = (s16)(xy >> 16) / 8;
     }
@@ -1159,7 +1176,9 @@ int Draw_PushPrim(u_long* words, int max_len) {
         for (int i = 0; i < 6; i++) move_x[i] = dx, move_y[i] = dy;
         pending_move = true;
     }
+    flat_shape = sx == 2 && !(view_on && view_zoom > 1.01f);
     Emit(q, 6, textured, semi, cur_tpage, clut, textured ? CellMask(u, tv, u + w - 1, tv + h - 1) : 0);
+    flat_shape = false;
     pending_move = false;
     return at;
 }
@@ -1350,6 +1369,19 @@ static void SetSpace(float w, float h, float top, bool screen) {
     }
 }
 
+static void SetPlace(const Batch* b, int hd_was) { // a texture that holds a part of the page only
+    if (b->tex && (b->ox || b->oy)) C3D_FVUnifSet(GPU_VERTEX_SHADER, u_uvs, 1.0f / (b->tw * SUB), -1.0f / (b->th * SUB), -(float)b->ox / b->tw, 1 + (float)b->oy / b->th);
+    // The picture has 5 bits a colour, and the chip cuts off the rest. Smoothed dots lie in between, so dark
+    // places would become darker and take on a tint. This rounds them: 8 times the 5 bits, and half a step.
+    if (!b->hd && !hd_was) return;
+    C3D_TexEnv* env = C3D_GetTexEnv(1);
+    C3D_TexEnvInit(env);
+    if (b->hd != 1 || b->blend != B_OPAQUE) return;
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_MULTIPLY_ADD);
+    C3D_TexEnvColor(env, 0x04F8F8F8);
+}
 static void SetTexture(C3D_Tex* tex, float tw, float th) {
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
@@ -1499,14 +1531,19 @@ static void UseShapes(Vtx* v) {
 #define WINDOW 512
 static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, bool windowed, int down, float eye) {
     C3D_Tex* tex = (C3D_Tex*)-1;
-    int blend = -1, ox0 = -1, ox1 = -1, or0 = -1, or1 = -1, base = windowed ? -1 : 0;
+    int hd_was = 0, blend = -1, ox0 = -1, ox1 = -1, or0 = -1, or1 = -1, base = windowed ? -1 : 0;
     for (u32 i = 0; i < n; i++) {
         const Batch* b = &list[i];
         int x0 = b->x0 * sx, x1 = Min(b->x1, cols) * sx;
         int r0 = Max(b->y0 - top, 0) * sx, last = Min(b->y1 - top, lines) * sx;
         if (x0 >= x1 || r0 >= last) continue;
         if (eye != 0 && b->blend == B_RAW && !b->tex) continue; // it would wipe what shows through at the edges
-        if (b->tex != tex) SetTexture(tex = b->tex, b->tw, b->th);
+        if (b->tex != tex || b->hd != hd_was || (b->hd && b->blend != blend)) {
+            if (b->hd) C3D_TexSetFilter(b->tex, b->hd == 2 ? GPU_NEAREST : GPU_LINEAR, b->hd == 2 ? GPU_NEAREST : GPU_LINEAR);
+            SetTexture(tex = b->tex, b->tw, b->th);
+            SetPlace(b, hd_was);
+            hd_was = b->hd;
+        }
         if (b->blend != blend) SetBlend(blend = b->blend);
         for (int r1; r0 < last; r0 = r1) {
             if (windowed && (base < 0 || r0 < base || last > base + WINDOW)) {
@@ -1534,6 +1571,7 @@ static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, 
             C3D_DrawArrays(GPU_TRIANGLES, b->first, b->count);
         }
     }
+    if (hd_was) C3D_TexEnvInit(C3D_GetTexEnv(1));
 }
 
 // The PS1 picture at its right shape (4:3 for 240 lines), as tall as the screen.

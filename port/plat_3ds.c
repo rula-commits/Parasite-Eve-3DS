@@ -21,6 +21,7 @@
 #include "port_3ds.h"
 
 u32 __stacksize__ = 0x80000;
+u32 __ctru_heap_size = 12 * 1024 * 1024; // all the rest is for graphics, not just the usual 32 MB
 
 static u64 NowUs(void) {
     static u64 base;
@@ -616,11 +617,11 @@ void Port_Hud(void) {
     if (lines % 5 == 0)
         Port_Log("pics %.1f waits %.1f | ms/pic: game %.1f chip %.1f submit %.1f textures %.1f | "
                  "sound %.2f ms/block late %.0f | prims %.0f groups %.0f verts %.0f cells %.0f readbacks %.0f | "
-                 "tex %d linear %lu KB | movie %.1f disc %.1f ms/pic | halfway %.1f sharp %d 3D %d | uploads %.1f same %.1f lost %.0f list %.0f%% | video memory %.0f%% of dots, %.1f copies/s",
+                 "tex %d linear %lu KB heap %d KB | movie %.1f disc %.1f ms/pic | halfway %.1f sharp %d 3D %d | uploads %.1f same %.1f lost %.0f list %.0f%% | video memory %.0f%% of dots, %.1f copies/s",
                  D(shown) / sec, D(steps) / sec, D(busy_us) / 1000 / shown, D(gpu_us) / 1000 / shown,
                  D(submit_us) / 1000 / shown, D(decode_us) / 1000 / shown, D(audio_us) / 1000 / blocks,
                  D(audio_late), D(prims) / shown, D(batches) / shown, D(verts) / shown, D(cells) / shown,
-                 D(readbacks), Gpu3ds_TexturesInUse(), (unsigned long)linearSpaceFree() / 1024,
+                 D(readbacks), Gpu3ds_TexturesInUse(), (unsigned long)linearSpaceFree() / 1024, mallinfo().arena / 1024,
                  D(mdec_us) / 1000 / shown, D(disc_us) / 1000 / shown, D(mids) / sec, Gpu3ds_GetWide(), Gpu3ds_GetEyes(),
                  D(uploads) / shown, D(same_uploads) / shown, D(lost), s.list_peak * 100,
                  D(drawn_dots) > 0 ? 100 * D(fast_dots) / D(drawn_dots) : 0, D(fast_copies) / sec);
