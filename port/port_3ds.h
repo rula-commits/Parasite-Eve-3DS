@@ -71,7 +71,7 @@ const unsigned char* Port_Font(void); // 8x8, one bit a dot
 void Port_InfoLines(char lines[][44], int n);
 void Port_TouchFrame(bool down, int x, int y);
 uint32_t Port_TouchPad(void);
-#define PORT_NAME "Parasite Eve 3DS, test 25"
+#define PORT_NAME "Parasite Eve 3DS, test 27"
 void Port_CrashReport(const char* why, const uint32_t* registers);
 void Port_Quit(void);
 void Port_FinishOk(void); // leaving now is no accident

@@ -8,7 +8,7 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 25". It has been tested in an emulator only, not yet on a
+This is version "test 27". It has been tested in an emulator only, not yet on a
 console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
@@ -19,7 +19,8 @@ console; the HD textures of test 23 did run on one. It has not been played from 
 
 - Uses both screens. The touch screen shows a map while you explore, gauges and
   large buttons in fights, and the game's own menus to tap.
-- Draws a sharper picture (640x448, shrunk to the screen).
+- Draws a sharper picture (640x448, shrunk to the screen), with finer letters for
+  English text.
 - Draws characters and their shadows finer than whole dots, so that they wobble less.
 - Shows depth with the 3D slider up.
 - Shows up to 60 pictures a second by drawing one halfway between each two. The
@@ -181,6 +182,7 @@ Never send disc files.
 | `scripts/make_loop.py` | Cuts the main loop out of the downloaded source |
 | `port/gpu_3ds.c`, `port/ps1.v.pica` | PlayStation graphics on the 3DS graphics chip |
 | `port/hd_3ds.inc` | Finds and shows HD textures |
+| `port/letters_3ds.inc` | The finer letters, drawn from Roboto Slab |
 | `tools/hd-textures.html` | Makes a DuckStation pack ready for the 3DS, in a browser |
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
 | `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
@@ -205,6 +207,8 @@ revisions of PsyZ and SDL that belong to it.
   yourself.
 - PsyZ, which the port uses, is under MPL 2.0. Its `decomp` folder is MIT, and its
   own licence file names parts without a licence.
+- The finer letters are drawn from the font Roboto Slab, which is under the Apache
+  License 2.0.
 - SDL, libctru, and citro3d are under the zlib licence.
 - Parasite Eve belongs to Square Enix. This project is not connected with
   Square Enix, Nintendo, or the authors of the port.

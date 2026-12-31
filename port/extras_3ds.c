@@ -194,6 +194,18 @@ static int SaveNow(void *ctx, void *user) { // in the same frame as the save, so
     return 0;
 }
 void Port_QuickLoad(int slot) { Quick(slot, "Load"); }
+// A save also holds which of Aya's bodies (coat or dress) and which day's pictures were in memory. The game
+// loads saves from the title only, where nothing is in memory yet. A quick load inside the game must not
+// believe the save: with the body of one and the fight moves of the other, she was torn apart in fights.
+int __real_Save_DeserializeTail(void);
+int __wrap_Save_DeserializeTail(void) {
+    int body = g_GameState.loaded_entity_bank, r = __real_Save_DeserializeTail();
+    if (r) return r;
+    Port_Log("body %d in memory, %d in the save: loaded again", body, g_GameState.loaded_entity_bank);
+    g_GameState.loaded_entity_bank = 0;
+    g_GameState.pending_story_day = 0;
+    return 0;
+}
 
 static void SpeedChanged(void) { Port_SetSpeed((int)pe_speed_wanted()); }
 

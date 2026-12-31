@@ -65,6 +65,7 @@ typedef struct {
     float busy;     // dots drawn with it a picture, lately
     u8 stp;         // palette holds 1: opaque colours, 2: see-through colours
     bool stp_known;
+    u8 letters;     // the game's Latin letters: 0 not looked at yet, 1 no, 2 yes
 } TexEntry;
 
 typedef struct { C3D_Tex tex; u32 last_frame; bool has_mem; } Stage;
@@ -433,6 +434,7 @@ static void NoFast(TexEntry* e) {
 #define PICK_ALL (pick[0] = pick[1] = 256, pick[2] = pick[3] = 0, pick_hd = 0)
 static C3D_Tex* HdOf(TexEntry* e, const Vtx* v, int n);
 static bool Gpu3ds_HasHd(void);
+static C3D_Tex* LettersOf(TexEntry* e, const Vtx* v, int n);
 static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to draw from
     PICK_ALL;
     float dots = 0;
@@ -443,6 +445,7 @@ static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to dra
     if (dots > 71680) dots = 71680;
     e->busy += dots * 0.125f;
     g_port.drawn_dots += (u32)dots;
+    if (sx == 2 && e->depth == 0) { C3D_Tex* t = LettersOf(e, v, n); if (t) return t; }
     if (e->hd) { C3D_Tex* t = HdOf(e, v, n); if (t) return t; }
     if (!e->fast || fast[e->fast - 1].stale) return &e->tex;
     g_port.fast_dots += (u32)dots;
@@ -529,6 +532,7 @@ static void InvalidateTextures(int x, int y, int w, int h) {
                 }
             }
         }
+        if (hit) e->letters = 0;
         if (hit && !e->hd) e->hd_state = 0, e->changed = frame_no; // perhaps an HD piece fits now
         if (!(hit & e->cells)) continue;
         if (Finished(e->last_frame)) {
@@ -691,6 +695,7 @@ static TexEntry* GetTexture(u16 tpage, u16 clut, int variant, u64 want) {
             e->depth = (u8)depth;
             e->cells = 0;
             e->stp_known = false;
+            e->letters = 0;
             e->live = true;
             e->changed = frame_no;
             e->hd_state = 0;
@@ -715,6 +720,67 @@ static C3D_Tex* HdOf(TexEntry* e, const Vtx* v, int n) {
     pick[2] = (u16)h->x; pick[3] = (u16)h->y;
     pick_hd = flat_shape ? 2 : 1;
     return &h->tex;
+}
+
+// ---------------------------------------------------------------- finer letters for the sharp picture
+#include "letters_3ds.inc"
+#define LETTER_SETS 8 // one for each pair of colours: the letter and its shadow
+static struct { C3D_Tex tex; u32 colours, last_frame; bool has_mem; } letter_sets[LETTER_SETS];
+
+static C3D_Tex* LetterSet(u16 ink, u16 shadow) {
+    u32 colours = ink | (u32)shadow << 16;
+    int best = -1;
+    for (int i = 0; i < LETTER_SETS; i++) {
+        if (letter_sets[i].has_mem && letter_sets[i].colours == colours) { letter_sets[i].last_frame = frame_no; return &letter_sets[i].tex; }
+        if (letter_sets[i].has_mem && !Finished(letter_sets[i].last_frame)) continue;
+        if (best < 0 || (letter_sets[best].has_mem && (!letter_sets[i].has_mem || letter_sets[i].last_frame < letter_sets[best].last_frame))) best = i;
+    }
+    if (best < 0) return NULL;
+    C3D_Tex* t = &letter_sets[best].tex;
+    if (!letter_sets[best].has_mem) {
+        if (!C3D_TexInit(t, 512, 128, GPU_RGBA5551)) return NULL;
+        letter_sets[best].has_mem = true;
+        C3D_TexSetFilter(t, GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        memset(t->data, 0, t->size);
+    }
+    letter_sets[best].colours = colours;
+    letter_sets[best].last_frame = frame_no;
+    // Dots are drawn or not, nothing between. So the soft edge of a letter lies on its shadow colour.
+    u16 mix[16];
+    for (int a = 0; a < 16; a++) {
+        mix[a] = shadow & 1 ? 1 : ink;
+        for (int k = 1; shadow & 1 && k < 16; k += 5) mix[a] |= (u16)((((ink >> k & 31) * a + (shadow >> k & 31) * (15 - a) + 7) / 15) << k);
+    }
+    for (int y = 0; y < 96; y++) {
+        const char *row = hd_letters[y], *above = y % 24 >= 2 ? hd_letters[y - 2] : NULL;
+        u16* line = (u16*)t->data + (y >> 3) * 512 * 8;
+        for (int x = 0; x < 512; x++) {
+            int c = row[x], a = c > '9' ? c - 'a' + 10 : c - '0', b = above && x % 24 >= 2 ? above[x - 2] : '0';
+            u16 dot = shadow & 1 ? (a || b > '6' ? mix[a] : 0) : (a > 6 ? ink : 0);
+            line[(x >> 3) * 64 + morton[y & 7][x & 7]] = dot;
+        }
+    }
+    GSPGPU_FlushDataCache(t->data, t->size);
+    return t;
+}
+static C3D_Tex* LettersOf(TexEntry* e, const Vtx* v, int n) {
+    if (e->letters == 1 || e->twin != TWIN_NONE) return NULL;
+    int gx = e->key & 15, gy = e->key & 16 ? 8 : 0, clut = e->key >> 16 & 0x7FFF;
+    if (!e->letters) {
+        if (!cpu_ok[gy][gx] || !cpu_ok[gy + 1][gx]) return NULL;
+        e->letters = HdHash(gx * 64, gy * 32, 64, 49) == LETTERS_HASH ? 2 : 1; // English ones only
+        if (e->letters == 1) return NULL;
+    }
+    for (int i = 0; i < n; i++) if (v[i].v > 49 * SUB || v[i].u > 256 * SUB) return NULL;
+    if (!cpu_ok[clut >> 11][(clut & 63) >> 2]) return NULL;
+    const u16* row = &vram[clut >> 6][(clut & 63) * 16];
+    int variant = e->key >> 7 & 3;
+    C3D_Tex* t = LetterSet(ToPica(row[1], Alpha(row[1], variant)), ToPica(row[2], Alpha(row[2], variant)));
+    if (!t) return NULL;
+    pick[0] = 256; pick[1] = 64; pick[2] = pick[3] = 0;
+    pick_hd = flat_shape ? 2 : 1;
+    return t;
 }
 static bool Gpu3ds_HasHd(void) { return hd_count + hd_sents > 0 && hd_file[0]; }
 static void HdUsed(TexEntry* e) { for (int i = e->hd; i; i = hd[i - 1].next) if (hd[i - 1].last_frame + 1 >= frame_no) hd[i - 1].last_frame = frame_no; }
