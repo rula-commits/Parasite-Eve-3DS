@@ -206,6 +206,15 @@ int main(void) {
     if (Port_WholeDots()) { Port_FineOff(true); Port_Log("characters on whole dots"); }
     Port_Log("game start");
     RunGame();
+    // From story step 600 on, the game reads the other disc. Without it, the loop above ends.
+    int need = g_PlayTimeFrameCounter < 600 ? 1 : 2;
+    if (!g_CdImageVolumes[need - 1]) {
+        Port_Log("disc %d is needed, and not there", need);
+        Port_FinishOk();
+        Stop(need == 2 ? "The story continues on disc 2.\n\nCopy the .cue and .bin files of disc 2\nto this SD card folder, next to disc 1:\n\n  /parasite-eve/\n\nThen load your last save. Keep both\ndiscs there: the game switches them."
+                       : "This part of the story is on disc 1.\n\nCopy the .cue and .bin files of disc 1\nto this SD card folder:\n\n  /parasite-eve/\n\nKeep both discs there: the game switches\nthem by itself.");
+        return 0;
+    }
     Port_Log("the game loop ended");
     Port_CrashReport("the game loop ended", NULL);
     Port_FinishOk();

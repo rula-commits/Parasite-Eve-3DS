@@ -79,6 +79,12 @@ def patch(game):
         # Memory for what only other machines use: finer corners for all shapes, and a queue of commands. 20 MB more for textures.
         ('third_party/psyz/psyz/src/psyz/libgte.c', r'65536u /\* PC-side skins', '1024u /* PC-side skins', 1),
         ('third_party/psyz/psyz/src/psyz/libgpu.c', r'static u_long queue_buf\[0x100000\];', 'static u_long queue_buf[0x8000];', 1),
+        # The same sound in a fraction of the time.
+        ('third_party/psyz/psyz/src/psyz/psyz_spu.c', r'memset\(&spu, 0, sizeof\(spu\)\);', '(memset(&spu, 0, sizeof(spu)), SpuFastReset());', 2),
+        ('third_party/psyz/psyz/src/psyz/psyz_spu.c', r'// Full SPU state\n', 'static void SpuFastReset(void);\n// Full SPU state\n', 1),
+        ('third_party/psyz/psyz/src/psyz/psyz_spu.c', r'void Psyz_SpuPullSamples\(', '#include "spu_3ds.inc"\nvoid Psyz_SpuPullSamples(', 1),
+        ('third_party/psyz/psyz/src/psyz/psyz_spu.c', r'for \(int i = 0; i < num_frames; i\+\+\) \{\s*spu_tick\(&out\[i \* 2\]\);\s*\}',
+         'for (int i = 0; i < num_frames; i += STRETCH) SpuStretch(&out[i * 2], num_frames - i < STRETCH ? num_frames - i : STRETCH);', 1),
         # A finished picture goes to the screen at once, and room loads are timed.
         # A save counts only once it has been read back from the card.
         ('mods/host/pe_extension_store.c', r'if\(ok\)ok=pe_profile_replace\(temp,path\);if\(!ok\)', 'if(ok)ok=pe_profile_replace(temp,path);if(ok)ok=Port_SameFile(path,bytes,total);if(!ok)', 1),
@@ -174,7 +180,7 @@ def main():
     else:
         jobs += [(os.path.join(game, s), gameinc + libinc + ['-D' + x for x in d]) for s, d in game_sources(game)]
         jobs += [(os.path.join(game, s), libinc) for s in psyz_sources(game) if not s.replace('\\', '/').endswith('psyz/libpress.c')]
-        jobs += [(os.path.join(psyz, 'psyz/src/psyz', n), libinc) for n in ('libgte_sw_sqrt.c', 'psyz_spu.c')]
+        jobs += [(os.path.join(psyz, 'psyz/src/psyz', n), libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('libgte_sw_sqrt.c', 'psyz_spu.c')]
         jobs += [(os.path.join(psyz, 'psyz/src/platform/plat_unix.c'), libinc)]
         jobs += [(port(n), portinc + libinc) for n in ('gpu_3ds.c', 'plat_3ds.c', 'chd_3ds.c', 'mdec_3ds.c', 'disc_3ds.c')]
         jobs += [(port('file_3ds.c'), [])]
@@ -189,7 +195,7 @@ def main():
         tag = re.sub(r'\W+', '_', os.path.relpath(src, KIT if src.startswith(KIT + os.sep + 'port') else game) + ''.join(f for f in flags if 'OVERLAY' in f))
         o = os.path.join(obj, ('t_' if args.selftest else 'd_' if args.touchtest and tag.startswith('port') else 'v_' if args.showcase and tag.startswith('port') else '') + tag + '.o')
         objs.append(o)
-        if not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(src), stamp if 'port' in tag else 0):
+        if not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(src), stamp if 'port' in tag or 'psyz_spu' in tag else 0):
             todo.append((src, flags, o))
     print('Compiling %d of %d files' % (len(todo), len(jobs)))
     def one(j):

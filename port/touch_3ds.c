@@ -739,7 +739,13 @@ void Port_TouchFrame(bool down, int x, int y) {
     int next = PickScreen();
     bool fresh = next != screen, themed = false;
     if ((!have_tile || !have_font) && next != S_MENU && frame % 32 == 0) {
-        themed = (!have_tile && (have_tile = LoadTile())) | (!have_font && (have_font = LoadFont()));
+        // Before the game's own pictures are in video memory, a movie may be in their place. The letters can be told
+        // from that, the tile cannot: so it is only taken while the letters are there.
+        static u16 good[FONT_ROWS][256];
+        memcpy(good, letters, sizeof good);
+        bool there = LoadFont();
+        if (!there) memcpy(letters, good, sizeof good);
+        themed = there && ((!have_tile && (have_tile = LoadTile())) | (!have_font && (have_font = true)));
         if (themed) Port_Log("touch screen: window tile %d, font %d", have_tile, have_font);
     }
     u32 c0 = g_DrawBlendColorPair[0] & 0xFFFFFF, c1 = g_DrawBlendColorPair[1] & 0xFFFFFF;

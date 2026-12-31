@@ -8,7 +8,7 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 28". It has been tested in an emulator only, not yet on a
+This is version "test 29". It has been tested in an emulator only, not yet on a
 console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
@@ -186,6 +186,7 @@ Never send disc files.
 | `port/art_3ds.inc` | The finer menu labels and fight numbers, drawn from Roboto Slab and Roboto Condensed |
 | `tools/hd-textures.html` | Makes a DuckStation pack ready for the 3DS, in a browser |
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
+| `port/spu_3ds.inc` | Makes the game's sound in a fraction of the time |
 | `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
 | `port/touch_3ds.c` | Touch screen in the style of the game's windows |
 | `port/camera_3ds.c` | Camera mode |
@@ -206,8 +207,8 @@ revisions of PsyZ and SDL that belong to it.
 - [parasite-eve-pc](https://github.com/khasinski/parasite-eve-pc) has no
   open-source licence, so its authors keep their rights. Keep what you build for
   yourself.
-- PsyZ, which the port uses, is under MPL 2.0. Its `decomp` folder is MIT, and its
-  own licence file names parts without a licence.
+- PsyZ, which the port uses, is under MPL 2.0, and so is `port/spu_3ds.inc`, which
+  builds on it. PsyZ's `decomp` folder is MIT, and its own licence file names parts without a licence.
 - The finer letters, labels, and numbers are drawn from the fonts Roboto Slab and
   Roboto Condensed, which are under the Apache License 2.0.
 - SDL, libctru, and citro3d are under the zlib licence.

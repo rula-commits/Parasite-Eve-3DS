@@ -209,7 +209,7 @@ static void HdSearch(void) {
     for (int pass = 0; pass < (hd_old_names ? 2 : 1); pass++) // the second one for older packs, which count colours from the start
         for (int k = 0; k < hd_group_count; k++) {
             const HdGroup* g = &hd_groups[k];
-            if (g->mode != depth || (pass && !g->lo)) continue;
+            if (g->mode != depth || (pass && !g->lo) || g->lo == g->hi) continue; // one colour gains nothing, and packs may have another one
             u64 v = XXH3_64bits(work->colours + (pass ? 0 : g->lo), (g->hi - g->lo + 1) * 2), hash = 0;
             int at = HdBound(hd_index, g->from, g->to, v, false, false);
             const HdPiece* o = NULL;
@@ -231,7 +231,7 @@ static void HdSearch(void) {
         for (int k = HdBound(hd_sent, 0, hd_sents, v, true, false); k < hd_sents && hd_sent[k].dots == v; k++) {
             const HdPiece* p = &hd_sent[k];
             int count = (p->hi - p->lo + 1) * 2;
-            if (p->mode != depth || (XXH3_64bits(work->colours + p->lo, count) != p->colours && (!p->lo || XXH3_64bits(work->colours, count) != p->colours))) continue;
+            if (p->mode != depth || p->lo == p->hi || (XXH3_64bits(work->colours + p->lo, count) != p->colours && (!p->lo || XXH3_64bits(work->colours, count) != p->colours))) continue;
             work->known = true;
             HdKeep(p, (u->x - px) * per + p->x, u->y - py + p->y);
         }

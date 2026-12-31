@@ -789,6 +789,7 @@ void Port_WaitStart(void) {
         hidScanInput();
         if (hidKeysDown() & KEY_START) break;
         gfxFlushBuffers();
+        gfxSwapBuffersGpu(); // the same picture again: emulators skip one that was not handed over
         gspWaitForVBlank();
     }
 }
