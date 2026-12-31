@@ -153,7 +153,7 @@ def main():
 
     psyz = os.path.join(game, 'third_party', 'psyz')
     base = [t['cc'], *ARCH, '-include', os.path.join(gen, 'int32.h'), '-O2', '-std=gnu11', '-fsigned-char', '-fwrapv', '-D__3DS__', '-D__psyz', '-mword-relocations',
-            '-ffunction-sections', '-fdata-sections', '-fno-strict-aliasing', '-fomit-frame-pointer', '-w', '-Werror=implicit-function-declaration',
+            '-ffunction-sections', '-fdata-sections', '-fno-strict-aliasing', '-fomit-frame-pointer', '-Wno-all', '-Werror=implicit-function-declaration',
             '-Wno-incompatible-pointer-types', '-Wno-int-conversion', '-Wno-implicit-int', '-Wno-return-mismatch'] # errors since GCC 14
     base += sum([['-isystem', i] for i in t['inc']], [])
     # Other compiler options, other object files.

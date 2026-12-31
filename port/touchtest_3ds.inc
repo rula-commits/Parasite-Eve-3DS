@@ -1,3 +1,8 @@
+// Functions that no header of the game or of this kit declares.
+s32 Render_BuildMeshList(void);
+void pe_toast(const char *);
+u32 linearSpaceFree(void);
+void __wrap_Mouse_NoteDialogueChoice(int, int, int, int);
 #include "pe_hooks.h"
 #include <unistd.h>
 // Made-up room, fight and menu, to try the touch screen without game data.

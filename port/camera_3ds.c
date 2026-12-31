@@ -42,6 +42,8 @@ extern u32 g_GlobalFrameCounter[1];
 extern u32 g_EntityRenderScratch[9];
 extern u32 g_RenderFadeColour;
 int Draw_CheckDrawStatus(void);
+int Render_InitRoomPrimState(void *);
+s32 Render_BuildMeshList(void);
 
 #define PLACES 4096
 #define FIRST 8          // nearer places hold text, gauges, and fades
