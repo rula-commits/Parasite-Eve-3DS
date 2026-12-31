@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HD textures for the 3DS</title>
+<style>
+:root { color-scheme: light dark; --ink: #1c2430; --soft: #5b6675; --line: #cfd6de; --back: #f5f7f9; --card: #fff; --go: #1456a8; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e6ebf1; --soft: #9aa7b6; --line: #333d49; --back: #12171d; --card: #1a2129; --go: #6fb0ff; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
+p { margin: 0 0 12px; }
+.soft { color: var(--soft); }
+ol { padding: 0; margin: 24px 0; list-style: none; display: grid; gap: 12px; }
+li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+h2 { font-size: 17px; margin: 0 0 6px; }
+button, .pick { display: inline-block; font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 6px; border: 1px solid var(--go); background: transparent; color: var(--go); cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+input:focus-visible + .pick, button:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+progress { width: 100%; height: 12px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; font: 14px/1.5 ui-monospace, monospace; }
+code { font: 14px ui-monospace, monospace; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<h1>HD textures for the 3DS</h1>
+<p>Version 2. Turns a DuckStation texture pack for Parasite Eve into files that the 3DS version can read. It makes every picture twice the original size, which is the most the 3DS screen can show.</p>
+<p class="soft">Everything stays on this computer. Use Chrome or Edge, and extract the pack's RAR or ZIP first.</p>
+<ol>
+<li><h2>1. Choose the pack's folder</h2>
+<p class="soft">Choose the folder that holds both <code>SLUS-00662</code> and <code>SLUS-00668</code> to do both discs at once. Subfolders are included. Your browser may call this an upload, but nothing leaves the computer.</p>
+<input type="file" id="folder" webkitdirectory multiple><label class="pick" for="folder">Choose folder</label>
+<pre id="found" hidden></pre></li>
+<li><h2>2. Convert</h2>
+<p class="soft">Do the quick check first. It takes seconds and makes one small file. The game then writes to its log how many textures fit, but shows no HD pictures yet.</p>
+<p><label><input type="checkbox" id="check" checked> Quick check only</label></p>
+<button id="go" disabled>Convert</button>
+<p id="now" class="soft" role="status"></p><progress id="bar" value="0" max="1" hidden></progress></li>
+<li><h2>3. Copy the files to the SD card</h2>
+<p>Put <code>hd-index.bin</code>, and after a full conversion also <code>hd-0.bin</code> and any others like it, into the folder <code>/parasite-eve/hd/</code>. In the game, Options shows how many textures were replaced.</p>
+<pre id="done" hidden></pre></li>
+</ol>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// texpage-P4-<dots>-<colours>-64x256-<x>-<y>-<w>x<h>-P0-15.png, or texupload-...
+const NAME = /^(texpage|texupload)-(P4|P8)-([0-9A-F]{16})-([0-9A-F]{16})-(\d+)x(\d+)-(\d+)-(\d+)-(\d+)x(\d+)-P(\d+)-(\d+)\.(png|webp|jpg)$/i;
+const LIMIT = 1900000000; // of one file, so that the 3DS can still find its way in it
+let pieces = [];
+
+function parse(files) {
+  const used = new Map(), unused = new Map(), out = [], names = new Set(); // both discs can hold the same picture
+  let settings = null, repeated = 0;
+  const count = (map, kind, name) => { const e = map.get(kind) || { n: 0, name }; e.n++; map.set(kind, e); };
+  for (const f of files) {
+    if (/^config\.ya?ml$/i.test(f.name)) settings = f;
+    if (!/\.(png|webp|jpe?g|dds)$/i.test(f.name)) { count(unused, "not a picture", f.name); continue; }
+    const m = NAME.exec(f.name);
+    if (!m) { count(unused, f.name.replace(/[-_ .]?[0-9A-F]{8,}.*$/i, "").slice(0, 30) || "other names", f.name); continue; }
+    const kind = m[1].toLowerCase() + "-" + m[2].toUpperCase();
+    const p = { file: f, upload: kind.startsWith("texupload"), mode: m[2] === "P8" || m[2] === "p8" ? 1 : 0, dots: m[3].toUpperCase(), colours: m[4].toUpperCase(),
+                x: +m[7], y: +m[8], w: +m[9], h: +m[10], lo: +m[11], hi: +m[12] };
+    const per = p.mode ? 2 : 4, most = p.mode ? 255 : 15;
+    if (!p.w || !p.h || p.lo > p.hi || p.hi > most || p.x + p.w > +m[5] * per || p.y + p.h > +m[6] || (!p.upload && (p.x + p.w > 256 || p.y + p.h > 256))) { count(unused, kind + ", odd sizes", f.name); continue; }
+    if (names.has(f.name)) { repeated++; continue; }
+    names.add(f.name);
+    count(used, kind, f.name);
+    out.push(p);
+  }
+  return { out, used, unused, repeated, settings };
+}
+const number = n => n.toLocaleString("en");
+
+$("folder").addEventListener("change", async () => {
+  const all = $("folder").files, r = parse(all);
+  pieces = r.out;
+  const lines = [number(all.length) + " files in the folder, " + number(pieces.length) + " can be used"];
+  const list = (title, map, example) => {
+    if (!map.size) return;
+    lines.push("", title);
+    const kinds = [...map].sort((a, b) => b[1].n - a[1].n);
+    for (const [k, e] of kinds.slice(0, 12)) lines.push("  " + k + ": " + number(e.n) + (example ? "\n    for example " + e.name : ""));
+    if (kinds.length > 12) lines.push("  and " + number(kinds.length - 12) + " more kinds");
+  };
+  list("Used:", r.used, false);
+  list("Not used:", r.unused, true);
+  if (r.repeated) lines.push("", "In both folders, counted once: " + number(r.repeated));
+  if (r.settings) lines.push("", "The pack's own settings (config.yaml):", (await r.settings.text()).split(/\r?\n/).filter(l => l.trim() && !/^\s*#/.test(l)).slice(0, 25).join("\n"));
+  $("found").hidden = false;
+  $("found").textContent = lines.join("\n");
+  $("go").disabled = !pieces.length;
+});
+
+// 5 bits a colour hide less if the rest is spread over neighbouring dots.
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16 * 8 - 4);
+function pack(d, w, h) { // RGBA to the 3DS's 16 bits: 5 red, 5 green, 5 blue, 1 for "drawn"
+  const out = new Uint16Array(Math.ceil(w * h / 8) * 8);
+  const five = v => v <= 0 ? 0 : v >= 255 ? 31 : (v * 31 / 255 + 0.5) | 0;
+  for (let y = 0, i = 0; y < h; y++)
+    for (let x = 0; x < w; x++, i++) {
+      let r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2];
+      const drawn = d[i * 4 + 3] >= 128;
+      if (!drawn) { // takes its neighbours' colour, so that smoothing leaves no dark rim
+        let n = 0; r = g = b = 0;
+        for (let v = -1; v < 2; v++) for (let u = -1; u < 2; u++) {
+          const j = ((y + v) * w + x + u) * 4;
+          if (x + u >= 0 && x + u < w && y + v >= 0 && y + v < h && d[j + 3] >= 128) { r += d[j]; g += d[j + 1]; b += d[j + 2]; n++; }
+        }
+        if (n) { r /= n; g /= n; b /= n; }
+      }
+      const s = BAYER[(y & 3) * 4 + (x & 3)];
+      out[i] = five(r + s) << 11 | five(g + s) << 6 | five(b + s) << 1 | (drawn ? 1 : 0);
+    }
+  return out;
+}
+async function shrink(p) { // in parts of at most 256 by 256 of the game's dots
+  const w = p.w * 2, h = p.h * 2;
+  const image = await createImageBitmap(p.file, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", colorSpaceConversion: "none" });
+  const canvas = new OffscreenCanvas(w, h), c = canvas.getContext("2d", { willReadFrequently: true });
+  c.drawImage(image, 0, 0);
+  image.close();
+  return p.parts.map(q => pack(c.getImageData((q.x - p.x) * 2, (q.y - p.y) * 2, q.w * 2, q.h * 2).data, q.w * 2, q.h * 2));
+}
+function split(p) {
+  p.parts = [];
+  for (let y = 0; y < p.h; y += 256) for (let x = 0; x < p.w; x += 256) p.parts.push({ x: p.x + x, y: p.y + y, w: Math.min(256, p.w - x), h: Math.min(256, p.h - y) });
+}
+// The same picture can have several places. In an upload, the place is part of what it is.
+const same_key = p => p.dots + p.colours + p.w + "x" + p.h + (p.upload ? "-" + p.x + "-" + p.y : "") + p.mode + p.lo + "-" + p.hi;
+function save(name, blob) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 600000);
+}
+
+$("go").addEventListener("click", async () => {
+  $("go").disabled = $("folder").disabled = true;
+  $("done").hidden = true;
+  $("bar").hidden = false;
+  const quick = $("check").checked, list = pieces;
+  for (const p of list) split(p);
+  if (quick) for (const p of list) for (const q of p.parts) q.at = 0xFFFFFFFF, q.no = 0;
+  const same = new Map(), files = [{ parts: [], size: 0 }], failed = [];
+  const started = performance.now();
+  const STEP = 32;
+  for (let i = 0; i < list.length && !quick; i += STEP) {
+    const part = list.slice(i, i + STEP);
+    const results = await Promise.all(part.map(async p => {
+      const key = same_key(p);
+      if (same.has(key)) return null;
+      same.set(key, p);
+      try { return await shrink(p); } catch (e) { failed.push(p.file.name); return null; }
+    }));
+    part.forEach((p, k) => {
+      if (results[k]) results[k].forEach((dots, m) => {
+        let f = files[files.length - 1];
+        if (f.size + dots.byteLength > LIMIT) files.push(f = { parts: [], size: 0 });
+        p.parts[m].at = f.size / 16; p.parts[m].no = files.length - 1;
+        f.parts.push(dots);
+        f.size += dots.byteLength;
+        if (f.parts.length >= 512) f.parts = [new Blob(f.parts)]; // out of the page's own memory
+      });
+    });
+    const n = Math.min(i + STEP, list.length), left = (performance.now() - started) / n * (list.length - n) / 1000;
+    $("bar").value = n / list.length;
+    $("now").textContent = number(n) + " of " + number(list.length) + (n < list.length ? ", about " + (left > 90 ? Math.round(left / 60) + " minutes" : Math.ceil(left) + " seconds") + " left" : "");
+  }
+  const all = [];
+  let good = 0;
+  for (const p of list) {
+    const from = quick ? p : same.get(same_key(p));
+    if (from.parts[0].at === undefined) continue;
+    good++;
+    p.parts.forEach((q, m) => all.push({ p, x: q.x, y: q.y, w: q.w, h: q.h, at: from.parts[m].at, no: from.parts[m].no }));
+  }
+  const text = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const pages = all.filter(e => !e.p.upload).sort((a, b) => a.p.mode - b.p.mode || a.p.lo - b.p.lo || a.p.hi - b.p.hi || text(a.p.colours, b.p.colours) || a.y - b.y || a.x - b.x || a.w - b.w || a.h - b.h);
+  const uploads = all.filter(e => e.p.upload).sort((a, b) => text(a.p.dots, b.p.dots) || a.p.mode - b.p.mode || a.p.lo - b.p.lo || a.p.hi - b.p.hi);
+  const index = new DataView(new ArrayBuffer(16 + all.length * 32));
+  index.setUint32(0, 0x44484550, true); index.setUint32(4, 2, true); index.setUint32(8, pages.length, true); index.setUint32(12, uploads.length, true);
+  [...pages, ...uploads].forEach((e, i) => {
+    const o = 16 + i * 32, p = e.p;
+    index.setBigUint64(o, BigInt("0x" + p.colours), true);
+    index.setBigUint64(o + 8, BigInt("0x" + p.dots), true);
+    index.setUint32(o + 16, e.at, true);
+    [e.w, e.h, e.x, e.y].forEach((v, k) => index.setUint16(o + 20 + k * 2, v, true));
+    [p.mode, p.lo, p.hi, e.no].forEach((v, k) => index.setUint8(o + 28 + k, v));
+  });
+  save("hd-index.bin", new Blob([index.buffer]));
+  if (!quick) files.forEach((f, i) => save("hd-" + i + ".bin", new Blob(f.parts)));
+  for (const p of list) delete p.parts;
+  const mb = files.reduce((s, f) => s + f.size, 0) / 1e6;
+  $("done").hidden = false;
+  if (quick) { $("bar").hidden = true; $("now").textContent = ""; }
+  $("done").textContent = quick ? "Done: hd-index.bin with the names of " + number(good) + " pictures is in your Downloads folder.\nCopy it to the SD card, play for a few minutes, and look at Options or log.txt." : "Done: " + number(good) + " pictures, " + number(Math.ceil(mb)) + " MB in " + (files.length + 1) + " files, in your Downloads folder." +
+    (files.length > 1 ? "\nIf the browser asks, allow it to download several files." : "") +
+    (all.length >= 200000 ? "\nThat is more than the 3DS version can read." : "") +
+    (failed.length ? "\n" + failed.length + " could not be read, for example " + failed[0] : "");
+  $("go").disabled = $("folder").disabled = false;
+});
+</script>
+</body>
+</html>

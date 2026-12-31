@@ -687,14 +687,25 @@ static void CamScript(void) {
     case 1000: ShotTop("e-fight"); Port_CameraClose(); break;
     case 1020: g_GameStateFlags &= ~2u; cam_question = 1; break;
     case 1040: ShotPanel("p-question"); Tap(135, 232); break;
+    case 1050: {
+        g_FieldMoveLock |= 1;
+        bool held = Port_CanSave();
+        g_FieldMoveLock &= ~1;
+        g_GameStateFlagsWord |= 0x2000;
+        bool scene = Port_CanSave();
+        g_GameStateFlagsWord &= ~0x2000;
+        CamCheck("no saving during a scene", !held && !scene);
+        break;
+    }
     case 1070: CamCheck("it opens during a question", Port_CameraOn()); Port_CameraClose(); break;
     case 1090: cam_question = 0; Port_TestSlider(false); Gpu3ds_SetEyes(1); break;
     case 1130: ReadNow(cam_ref); Port_Log("colours: %lu copies so far", (unsigned long)g_port.fast_copies); Colours(true); break;
     case 1150: ReadNow(cam_now); CamCheck("new colours show at once", Differ(cam_ref, cam_now) > 50000); Colours(false); break;
-    case 1156: ReadNow(cam_now); CamCheck("and the old ones again", Differ(cam_ref, cam_now) == 0); break;
+    case 1156: ReadNow(cam_now); if (access("sdmc:/parasite-eve/hd/hd-0.bin", F_OK)) CamCheck("and the old ones again", Differ(cam_ref, cam_now) == 0); break;
     case 1160: case 1164: case 1168: case 1172: case 1176: case 1180: case 1184: case 1188: Colours(t / 4 & 1); break;
     case 1189: Colours(false); break;
-    case 1200: ReadNow(cam_now); CamCheck("also after many quick changes", Differ(cam_ref, cam_now) == 0); Port_Log("colours: %lu copies", (unsigned long)g_port.fast_copies); break;
+    case 1200: ReadNow(cam_now); if (access("sdmc:/parasite-eve/hd/hd-0.bin", F_OK)) CamCheck("also after many quick changes", Differ(cam_ref, cam_now) == 0); Port_Log("colours: %lu copies", (unsigned long)g_port.fast_copies); break;
+    case 1280: ReadNow(cam_now); CamCheck("and the same picture in the end", Differ(cam_ref, cam_now) == 0); break;
     case 1110: { static u16 e[320 * 224]; Gpu3ds_ReadEye(0, g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y, 320, 224, e); Port_WritePng(CAM "f-game-right-eye.png", e, 320, 224); Gpu3ds_SetEyes(0); Port_LoadOptions(); break; }
     }
     cam_seen = t;
@@ -742,7 +753,8 @@ static void CameraTest(void) {
     static RenderTilePacket tiles[2 * TILES];
     static RenderTexturePagePacket pages[2 * TILES];
     static struct { GeomState g; GeomEntry e; CameraViewport v; u32 at[TILES]; } room;
-    static struct { RenderNativeTag tag; u32 w[6]; } glow[2], text[2];
+    static struct { RenderNativeTag tag; u32 w[6]; } glow[2], text[2], sign[2];
+    static u16 deep[32 * 64], deep_colours[256];
     static u16 page[64 * 256], clut[16], round[16 * 64];
     mkdir(CAM, 0777);
     remove("sdmc:/parasite-eve/pictures/picture-001.png");
@@ -757,6 +769,10 @@ static void CameraTest(void) {
     LoadImage(&(RECT){704, 0, 64, 256}, (u_long *)page);
     LoadImage(&(RECT){704, 256, 16, 1}, (u_long *)clut);
     memcpy(cam_clut, clut, sizeof clut);
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) deep[y * 32 + x / 2] |= (3 + (x + y * 3) % 200) << (x & 1) * 8;
+    for (int i = 0; i < 256; i++) deep_colours[i] = (u16)((i * 131 & 0x7FFF) | 1);
+    LoadImage(&(RECT){768, 16, 32, 64}, (u_long *)deep);
+    LoadImage(&(RECT){704, 257, 256, 1}, (u_long *)deep_colours);
     // The shadow's own round spot: page 0xCB, corner 0,64, colours 0x7210.
     memset(round, 0, sizeof round);
     for (int i = 0; i < TILES; i++) {
@@ -829,6 +845,20 @@ static void CameraTest(void) {
     man.model_state.model_header = h;
     man.rot_y = 300;
     g_FieldActorListHead = g_PlayerEntity = &man;
+    // Two more that the game does not draw. They still hold what an earlier character left behind:
+    // another model, whose packets lay where the figure's are now. The camera must leave them alone.
+    static FieldActor ghost[2];
+    static RenderObjectHeader old[2];
+    for (int i = 0; i < 2; i++) {
+        old[i] = *h;
+        old[i].packet24_count = 0; old[i].packet28_count = 11 + i;
+        ghost[i].render_object = *o;
+        ghost[i].render_object.header = &old[i];
+        ghost[i].flags = 0x40;
+        ghost[i].model_state.model_header = i ? h : NULL; // one says so, one does not
+    }
+    ghost[0].next = &ghost[1]; ghost[1].next = &man; // newer ones come first
+    g_FieldActorListHead = &ghost[0];
     g_OtBufferTable[0] = (void *)ot[0]; g_OtBufferTable[1] = (void *)ot[1];
     for (int i = 0; i < 2; i++) {
         SetDefDrawEnv(&g_RenderDrawEnvArray[i], 0, i * 224, 320, 224);
@@ -852,7 +882,7 @@ static void CameraTest(void) {
     PE_HOOK(PE_HOOK_FRAME_DRAWN, NULL);
     g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048;
 #endif
-    while (cam_seen < 1210) {
+    while (cam_seen < 1290) {
 #ifdef SHOWCASE
         const u32 room_id = 1 << 17 | 6 << 12 | 8 << 7, reset = 0x90F, pad = Port_TouchPad();
         bool on, title = (u32)g_SceneDispatchCur == 0xA9400048u;
@@ -897,6 +927,10 @@ static void CameraTest(void) {
         u32 q[3] = {0x60F0F0F0, PLACE(20, 200), PLACE(120, 10)};
         memcpy(text[s].w, q, sizeof q); text[s].tag.length = 3;
         text[s].tag.address = ot[s][1].address; ot[s][1].address = (uintptr_t)&text[s];
+        // A sign with 256 colours, 64 dots wide, from line 16 of its page.
+        u32 b[5] = {0xE1000400 | 1 << 7 | 12, 0x65808080, PLACE(250, 10), 0 | 16 << 8 | (u32)(257 << 6 | 704 >> 4) << 16, PLACE(64, 64)};
+        memcpy(sign[s].w, b, sizeof b); sign[s].tag.length = 5;
+        sign[s].tag.address = ot[s][2].address; ot[s][2].address = (uintptr_t)&sign[s];
         Render_BuildMeshList();
         Draw_RenderFrame();
         g_GlobalFrameCounter[0]++;

@@ -195,7 +195,7 @@ static const Button camera_buttons[] = {
     {83, 128, 76, 36, A_CAM_IN, 0, "Zoom in", "R"},
     {162, 128, 76, 36, A_CAM_NEXT, 0, "Who", "SELECT"},
     {241, 128, 75, 36, A_CAM_RESET, 0, "Reset", "START"},
-    {4, 167, 76, 36, A_CAM_STEP, 0, "Next frame", "A"},
+    {4, 167, 76, 36, A_CAM_STEP, 0, "Step", "A"},
     {83, 167, 76, 36, A_CAM_TEXT, 0, "Text", 0},
     {162, 167, 76, 36, A_CAM_PICTURE, 0, "Picture", "Y"},
     {241, 167, 75, 36, A_CAMERA, 0, "Close", "B"}, {0}};
@@ -548,7 +548,11 @@ static void DrawOptions(bool fresh) {
     if (fresh) {
         Fill(0, 0, W, H, BG);
         Window(4, 48, 312, 148, false);
-        const char *version = strstr(PORT_NAME, "test");
+        char version[40];
+        int pieces, pages;
+        Gpu3ds_HdStats(&pieces, &pages);
+        if (pieces) snprintf(version, sizeof version, "HD: %d, %s", pages, strstr(PORT_NAME, "test")); // how many textures were replaced
+        else snprintf(version, sizeof version, "%s", strstr(PORT_NAME, "test"));
         Text(308 - TextWidth(1, version), 55, 1, DIM, version);
         memset(old, 0, sizeof old);
     }
@@ -557,7 +561,7 @@ static void DrawOptions(bool fresh) {
     if (sure) snprintf(now[8], 44, "Unsaved progress will be lost.");
     for (int i = 0; i < 9; i++)
         if (memcmp(old[i], now[i], 44)) {
-            Inside(4, 48, 8, 54 + i * 15, i ? 304 : 240, 14);
+            Inside(4, 48, 8, 54 + i * 15, i ? 304 : 200, 14);
             const char *s = now[i];
             while (*s == ' ') s++;
             Text(12, 55 + i * 15, 1, i == 8 && sure ? AMBER : INK, s);
@@ -586,7 +590,7 @@ static void DrawCamera(bool fresh) {
         TextMid(162, TURN_W, 44, 1, INK, "Slide here to move");
         TextMid(162, TURN_W, 62, 1, DIM, "C-Stick or D-Pad");
         Window(4, 206, 312, 30, false);
-        TextMid(4, 312, 215, 1, DIM, "Frozen. The room is a painting: it cannot turn.");
+        TextMid(4, 312, 215, 1, DIM, "The painted room itself cannot turn.");
         zoom = -1;
     }
     if (now != zoom) {
@@ -620,7 +624,7 @@ static void DrawSaves(bool fresh) {
         Text(12, 23 + i * 39, 1, DIM, slot_text[i][1]);
     }
     Window(4, 200, 216, 36, false);
-    Text(12, 205, 1, DIM, "Loading starts the room again.");
+    Text(12, 205, 1, DIM, "Loading restarts the room.");
     Text(12, 219, 1, DIM, "Fights are not kept.");
 }
 

@@ -611,6 +611,7 @@ void Port_Hud(void) {
         char state[200];
         Port_GameState(state, sizeof state);
         if (*state) Port_Log("%s", state);
+        Gpu3ds_HdLog();
     }
     if (lines % 5 == 0)
         Port_Log("pics %.1f waits %.1f | ms/pic: game %.1f chip %.1f submit %.1f textures %.1f | "

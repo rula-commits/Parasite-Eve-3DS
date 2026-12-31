@@ -21,6 +21,7 @@
 #include "draw.h"
 #include "port_3ds.h"
 #include "ps1_shbin.h"
+#include <stdio.h>
 
 #define VW 1024
 #define VH 512
@@ -56,6 +57,8 @@ typedef struct {
     s16 next;       // hash chain
     u8 depth;
     bool live, has_mem;
+    u8 hd, hd_state; // 1 + its place among the HD textures; 1: looked for already
+    u32 changed;    // submit number of its last change
     u8 fast;        // 1 + its place in video memory, 0: none
     float busy;     // dots drawn with it a picture, lately
     u8 stp;         // palette holds 1: opaque colours, 2: see-through colours
@@ -370,6 +373,9 @@ static void EnsureChip(int x0, int y0, int x1, int y1) {
 // ---------------------------------------------------------------- chip -> CPU copy
 
 static void InvalidateTextures(int x, int y, int w, int h);
+static void HdUploaded(int x, int y, int w, int h);
+static void HdSame(int x, int y, int w, int h);
+static void HdForget(int x, int y, int w, int h);
 
 static void EnsureCpu(int x0, int y0, int x1, int y1) {
     bool need = false;
@@ -413,10 +419,12 @@ static void EnsureCpu(int x0, int y0, int x1, int y1) {
 }
 
 // ---------------------------------------------------------------- textures
+static void NoHd(TexEntry* e);
 static void NoFast(TexEntry* e) {
     if (e->fast) fast[e->fast - 1].of = NULL;
     e->fast = 0;
 }
+static C3D_Tex* HdOf(TexEntry* e);
 static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to draw from
     float dots = 0;
     for (int i = 0; i + 2 < n; i += 3) {
@@ -426,6 +434,7 @@ static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to dra
     if (dots > 71680) dots = 71680;
     e->busy += dots * 0.125f;
     g_port.drawn_dots += (u32)dots;
+    if (e->hd) { C3D_Tex* t = HdOf(e); if (t) return t; }
     if (!e->fast || fast[e->fast - 1].stale) return &e->tex;
     g_port.fast_dots += (u32)dots;
     fast[e->fast - 1].last_frame = frame_no;
@@ -475,6 +484,7 @@ static void Unlink(int i) {
     if (*p == i) *p = e->next;
     e->live = false;
     NoFast(e);
+    NoHd(e);
     e->busy = 0;
 }
 
@@ -510,8 +520,10 @@ static void InvalidateTextures(int x, int y, int w, int h) {
                 }
             }
         }
+        if (hit && !e->hd) e->hd_state = 0, e->changed = frame_no; // perhaps an HD piece fits now
         if (!(hit & e->cells)) continue;
         if (Finished(e->last_frame)) {
+            NoHd(e);
             e->cells &= ~hit; // nothing queued uses it: decode again in place
             e->stp_known = false;
         } else {
@@ -625,6 +637,7 @@ static void DecodeCells(TexEntry* e, u64 want) {
     }
     e->cells |= want;
     if (e->fast) fast[e->fast - 1].stale = true;
+    if (!e->hd) e->changed = frame_no;
 }
 
 static u64 CellMask(int u0, int v0, int u1, int v1) { // inclusive texel range, may wrap
@@ -670,6 +683,8 @@ static TexEntry* GetTexture(u16 tpage, u16 clut, int variant, u64 want) {
             e->cells = 0;
             e->stp_known = false;
             e->live = true;
+            e->changed = frame_no;
+            e->hd_state = 0;
             s16* head = &hash_head[HashKey(key, twin)];
             e->next = *head;
             *head = (s16)(e - entries);
@@ -680,6 +695,14 @@ static TexEntry* GetTexture(u16 tpage, u16 clut, int variant, u64 want) {
     e->last_frame = frame_no;
     last_tex = e;
     return e;
+}
+
+#include "hd_3ds.inc"
+static C3D_Tex* HdOf(TexEntry* e) {
+    HdTex* h = &hd[e->hd - 1];
+    if (!h->ready) return NULL;
+    h->last_frame = frame_no;
+    return &h->tex;
 }
 
 int Gpu3ds_TexturesInUse(void) {
@@ -749,6 +772,7 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             moving = false;
             e->last_frame = frame_no;
             if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
+            if (e->hd && hd[e->hd - 1].ready) hd[e->hd - 1].last_frame = frame_no;
         }
     }
     if (kinds & 2) {
@@ -762,6 +786,7 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             moving = false;
             e->last_frame = frame_no;
             if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
+            if (e->hd && hd[e->hd - 1].ready) hd[e->hd - 1].last_frame = frame_no;
         }
     }
 }
@@ -1127,6 +1152,10 @@ int Draw_PushPrim(u_long* words, int max_len) {
     }
     int wx = gx * SUB, wy = gy * SUB;
     if (interp_on && !view_on && Halfway(words, &wx, &wy, 1, (u32)cur_tpage << 16 | clut, u | tv << 8 | w << 16 | h << 24, &dx, &dy)) {
+        // Half a dot would put the middle of a dot on the very edge of a tile, and its first row or column
+        // could come from the next tile in the texture: thin lines while the picture scrolls. So a hair less.
+        if ((dx & SUB - 1) == SUB / 2) dx--;
+        if ((dy & SUB - 1) == SUB / 2) dy--;
         for (int i = 0; i < 6; i++) move_x[i] = dx, move_y[i] = dy;
         pending_move = true;
     }
@@ -1211,6 +1240,7 @@ void Draw_ClearImage(RECT* rect, u_char r, u_char g, u_char b) {
     if (disp_rgb24 && AnyChipOnly(x, y, w, h)) EnsureCpu(x, y, x + w, y + h);
     for (int j = y; j < y + h; j++)
         for (int i = x; i < x + w; i++) vram[j][i] = c;
+    HdForget(x, y, w, h);
     InvalidateTextures(x, y, w, h);
     bool on_chip = (overlaps_area && !disp_rgb24) || AnyChipOnly(x, y, w, h);
     if (sx == 2 && x + w > 512 && !AnyChipOnly(x, y, w, h)) on_chip = false;
@@ -1236,9 +1266,10 @@ static void WriteVram(int x, int y, int w, int h, const u16* src, int stride) {
     if (!disp_rgb24 && !AnyChipOnly(x, y, w, h)) { // often the same colours again: nothing to do
         int j = 0;
         while (j < h && !memcmp(&vram[y + j][x], src + j * stride, w * 2)) j++;
-        if (j == h) { g_port.same_uploads++; return; }
+        if (j == h) { g_port.same_uploads++; HdSame(x, y, w, h); return; }
     }
     g_port.uploads++;
+    HdUploaded(x, y, w, h);
     for (int j = 0; j < h; j++) memcpy(&vram[y + j][x], src + j * stride, w * 2);
     InvalidateTextures(x, y, w, h);
     if (AnyChipOnly(x, y, w, h)) { // drawn there before: keep the chip's copy going
@@ -1606,7 +1637,7 @@ void Gpu3ds_Submit(bool present) {
     const char* was = g_where;
     g_where = present ? "handing over a picture" : "handing over drawing";
     ChipIdle();
-    if (bottom) MakeFast();
+    if (bottom) MakeFast(), HdWork();
     C3D_FrameBegin(0); // waits until the last list is done
     g_where = "writing the chip's list";
     Begun();

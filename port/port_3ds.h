@@ -71,7 +71,7 @@ const unsigned char* Port_Font(void); // 8x8, one bit a dot
 void Port_InfoLines(char lines[][44], int n);
 void Port_TouchFrame(bool down, int x, int y);
 uint32_t Port_TouchPad(void);
-#define PORT_NAME "Parasite Eve 3DS, test 18"
+#define PORT_NAME "Parasite Eve 3DS, test 22"
 void Port_CrashReport(const char* why, const uint32_t* registers);
 void Port_Quit(void);
 void Port_FinishOk(void); // leaving now is no accident
@@ -89,6 +89,7 @@ void Port_ExtraStep(int i);
 bool Port_GameLoaded(void);
 bool Port_SlotInfo(int slot, char lines[2][40]); // false: empty
 void Port_QuickSave(int slot);
+bool Port_CanSave(void); // not during a story scene
 void Port_QuickLoad(int slot);
 const uint8_t* Port_AreaMap(int* w, int* h, uint32_t* version); // RGBA, or NULL where there is none
 void Port_TouchMessage(const char* text);
@@ -116,6 +117,8 @@ void Port_ReleasePads(void); // the game sees no buttons until all are let go
 void Gpu3ds_View(bool on, float zoom, float cx, float cy); // enlarges everything but text around cx, cy
 void Gpu3ds_ViewFine(const void* from, const void* to);    // packets with coordinates in 1/8 dots
 bool Port_WholeDots(void); // the player asked for it, with a file
+void Gpu3ds_HdStats(int* pieces, int* pages); // in the pack, replaced so far
+void Gpu3ds_HdLog(void);
 void Port_FineOff(bool off); // characters on whole dots, as the PlayStation drew them
 void Gpu3ds_ReadSharp(int x, int y, int w, int h, uint16_t* out); // every dot: 2w x 2h in the sharp mode
 void Port_FrameStart(void);

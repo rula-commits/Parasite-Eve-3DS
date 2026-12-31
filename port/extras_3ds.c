@@ -8,6 +8,11 @@
 #include "pe_pages.h"
 #include "pe_inventory.h"
 #include "pe_speed.h"
+#include "pe_game.h"
+#include "pe_hooks.h"
+#include "pe_scene.h"
+#include "pe1/game_state.h"
+#include "pe1/scene_dispatch.h"
 #include "ui/pe_ui.h"
 #include "port_3ds.h"
 
@@ -169,7 +174,25 @@ static void Quick(int slot, const char *what) { // the port does it in the game'
     Set("Slot", slot);
     if (r && r->action) r->action();
 }
-void Port_QuickSave(int slot) { Quick(slot, "Save"); }
+// A story scene marks its progress when it starts, but a save does not hold the scene itself. Loaded later,
+// the people in it are gone, and the story cannot go on. So a save waits for the end of the scene.
+bool Port_CanSave(void) {
+    return Port_GameLoaded() && pe_free_field() && !(g_FieldMoveLock & 1) && pe_scene_state() == PE_SCENE_NONE &&
+           pe_dialogue_state() == PE_DIALOGUE_NONE && g_SceneDispatchCur == g_SceneDispatchToken;
+}
+static int save_slot = -1;
+void Port_QuickSave(int slot) { save_slot = slot; }
+static int SaveNow(void *ctx, void *user) { // in the same frame as the save, so that no scene starts in between
+    (void)ctx; (void)user;
+    if (save_slot < 0) return 0;
+    int slot = save_slot;
+    save_slot = -1;
+    if (Port_CanSave()) { Quick(slot, "Save"); return 0; }
+    Port_Log("slot %d: not saved, flags %08x %08x, held %x, talk %d", slot + 1, (unsigned)g_GameStateFlags, (unsigned)g_GameStateFlagsWord,
+             (unsigned)g_FieldMoveLock, (int)pe_dialogue_state());
+    pe_toast("Not saved: a scene is running. Try again when you can walk.");
+    return 0;
+}
 void Port_QuickLoad(int slot) { Quick(slot, "Load"); }
 
 static void SpeedChanged(void) { Port_SetSpeed((int)pe_speed_wanted()); }
@@ -183,6 +206,7 @@ void Port_ExtrasStart(void) {
     pe_mod_bind_native();
     pe_speed_bind(SpeedChanged, 3); // the most a New 3DS can keep up with
     PE_HOOK(PE_HOOK_INIT, (&(PeHookInit){1, FOLDER "options.txt"}));
+    pe_hook_add(PE_HOOK_FRAME, SaveNow, NULL, PE_PRIORITY_NORMAL, "port");
     if (first) {
         static const char *const off[] = {"Always run", "Run speed", "Walk speed", "Combat speed", "Battle start speed", "Repeat interact",
             "Hold to skip dialogue", "Fast-forward scenes", "Minimap", "Hidden Item Sparkles", "Secret Entrance Shine", "Stacked items",

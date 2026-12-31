@@ -57,7 +57,7 @@ static bool leave, changed, want_picture, want_step, text_hidden;
 static float yaw, pitch, zoom = 1, pan_x, pan_y;
 static int target;       // which figure the camera turns around
 
-typedef struct { RenderObjectEntity *o; FieldActor *a; bool drawn, shadow; } Figure;
+typedef struct { RenderObjectEntity *o; FieldActor *a; bool drawn, shadow; int fits, wrong; } Figure;
 #define FIGURES 65
 static Figure fig[FIGURES];
 static int figs;
@@ -116,16 +116,54 @@ static size_t PacketBytes(const RenderObjectHeader *h) {
                 h->packet24_count * sizeof(RenderPacket24) + h->packet1c_count * sizeof(RenderPacket1C));
 }
 static void AddFigure(RenderObjectEntity *o, FieldActor *a) {
-    if (figs < FIGURES && o->header && o->draw_count && o->primitive_buffer && o->matrices) fig[figs++] = (Figure){o, a, false, false};
+    if (figs < FIGURES && o->header && o->draw_count && o->primitive_buffer && o->matrices) fig[figs++] = (Figure){.o = o, .a = a};
 }
 static GeomEntry *Entries(int *n) {
     *n = g_GeomState ? g_GeomState->entry_count06 : 0;
     return g_GeomState ? (GeomEntry *)((u8 *)g_GeomState + g_GeomState->entry_offset) : NULL;
 }
+// Whether this is one of the figure's own packets, for this draw buffer. -1: it lies between two of them.
+static int Fits(const Figure *f, const u8 *p) {
+    const RenderObjectHeader *h = f->o->header;
+    const struct { u32 count, size; } kind[4] = {{h->packet34_count, sizeof(RenderPacket34)}, {h->packet28_count, sizeof(RenderPacket28)},
+                                                 {h->packet24_count, sizeof(RenderPacket24)}, {h->packet1c_count, sizeof(RenderPacket1C)}};
+    const u8 *b = f->o->primitive_buffer;
+    if (p < b) return 0;
+    u32 at = (u32)(p - b);
+    for (int k = 0; k < 4; k++) {
+        u32 all = 2 * kind[k].count * kind[k].size;
+        if (at < all) return at % kind[k].size == 0 && (at / kind[k].size & 1) == (u32)slot && ((const RenderNativeTag *)p)->length == (kind[k].size - 8) / 4 ? 1 : -1;
+        at -= all;
+    }
+    return 0;
+}
+// The game keeps figures that it does not draw. One without a model can still hold what an earlier
+// character left behind, and that memory is another one's by now. Only what is in the picture counts.
+static void FindDrawn(const RenderNativeTag *ot) {
+    const RenderNativeTag *p = &ot[PLACES - 1];
+    for (int guard = 0; guard < 40000; guard++) {
+        if (!(p >= ot && p < ot + PLACES) && p->length)
+            for (int i = 0; i < figs; i++) {
+                int f = Fits(&fig[i], (const u8 *)p);
+                if (f > 0) fig[i].fits++;
+                else if (f < 0) fig[i].wrong++;
+            }
+        if (p->address == 0xFFFFFF || !p->address) break;
+        p = (const RenderNativeTag *)p->address;
+    }
+    for (int i = 0; i < figs; i++) fig[i].drawn = fig[i].fits && !fig[i].wrong;
+    for (int i = 0; i < figs; i++)
+        for (int j = i + 1; j < figs && fig[i].drawn; j++) {
+            const u8 *a = fig[i].o->primitive_buffer, *b = fig[j].o->primitive_buffer;
+            if (!fig[j].drawn || a >= b + PacketBytes(fig[j].o->header) || b >= a + PacketBytes(fig[i].o->header)) continue;
+            bool model_i = !fig[i].a || fig[i].a->model_state.model_header, model_j = !fig[j].a || fig[j].a->model_state.model_header;
+            bool keep_i = model_i != model_j ? model_i : fig[i].fits >= fig[j].fits;
+            (keep_i ? &fig[j] : &fig[i])->drawn = false;
+        }
+}
 static bool Known(const u8 *p) { // a character's or the painting's packet: these are made anew for every view
     for (int i = 0; i < figs; i++) {
-        const u8 *b = fig[i].o->primitive_buffer;
-        if (p >= b && p < b + PacketBytes(fig[i].o->header)) return fig[i].drawn = true;
+        if (fig[i].drawn && Fits(&fig[i], p) > 0) return true;
         if (fig[i].a && fig[i].a->shadow_quads && p == (const u8 *)&fig[i].a->shadow_quads[slot]) return fig[i].shadow = true;
     }
     int n;
@@ -157,6 +195,7 @@ static void Capture(void) {
     AddFigure(&g_GameState.scene_object, NULL);
     const RenderNativeTag *ot = (const RenderNativeTag *)g_OtBufferTable[slot], *p = &ot[PLACES - 1];
     int place = PLACES - 1, lost = 0;
+    FindDrawn(ot);
     for (int guard = 0; guard < 40000; guard++) {
         if (p >= ot && p < ot + PLACES) place = (int)(p - ot);
         else if (p->length && !Known((const u8 *)p)) {
@@ -407,6 +446,30 @@ static bool WholePicture(const u32 *w, int len) { // a fade, or the border of a 
     return false;
 }
 
+// The last look before it is drawn: a link to anything but a packet would take the game down. What is wrong is cut out.
+static bool Sound(RenderNativeTag *ot, const u32 *text, const u32 *scene) {
+    static int logged;
+    RenderNativeTag *p = &ot[PLACES - 1], *last = p;
+    int place = PLACES - 1;
+    for (int guard = 0; guard < 40000; guard++) {
+        const u32 *w = (const u32 *)p;
+        bool own = p >= ot && p < ot + PLACES, good = !((uintptr_t)p & 3);
+        if (good && own) place = (int)(p - ot), good = !p->length;
+        else if (good) good = ((w >= text_out && w < text) || (w >= scene_out && w < scene) || Known((const u8 *)p) ||
+                                (!place && p->length <= 4 && p->address == 0xFFFFFF)) && p->length < 1024; // or the mark that ends every list
+        if (!good) {
+            if (logged++ < 10) Port_Log("camera: bad link %p from %p, place %d, left out", (void *)p, (void *)last, place);
+            if (own) return false;
+            last->address = place ? (uintptr_t)&ot[place - 1] : 0xFFFFFF;
+        } else last = p;
+        if (last->address == 0xFFFFFF) return true;
+        if (!last->address) { last->address = 0xFFFFFF; return true; }
+        p = (RenderNativeTag *)last->address;
+    }
+    if (logged++ < 10) Port_Log("camera: a list without an end");
+    return false;
+}
+
 static uint32_t draw_us, draws;
 static void Redraw(void) {
     uint64_t t0 = Port_Us();
@@ -466,7 +529,7 @@ static void Redraw(void) {
     Psyz_GpuPrepareInterpolatedPresent(-1);
     PutDispEnv(&g_RenderDispEnvArray[slot ^ 1]); // shows what this buffer holds
     Psyz_GpuBeginInterpolationFrame();
-    DrawOTagEnv(&ot[PLACES - 1], &g_RenderDrawEnvArray[slot]);
+    if (Sound(ot, text, scene)) DrawOTagEnv(&ot[PLACES - 1], &g_RenderDrawEnvArray[slot]);
     Gpu3ds_View(false, 1, 160, 112);
     draw_us += (uint32_t)(Port_Us() - t0);
     draws++;

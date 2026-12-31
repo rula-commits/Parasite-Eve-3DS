@@ -8,7 +8,7 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 18". It has not been played from start to finish yet.
+This is version "test 22". It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
 
@@ -24,7 +24,7 @@ This is version "test 18". It has not been played from start to finish yet.
 - Shows up to 60 pictures a second by drawing one halfway between each two. The
   game itself still runs at 30.
 - Shortens black fades of up to one second, as around doors, to half.
-- Saves anywhere while exploring, in five slots.
+- Saves anywhere while you can walk, in five slots.
 - Has a camera mode that freezes the game and looks around.
 - Adds optional extras, all off at first.
 
@@ -107,7 +107,9 @@ It also goes back by itself when you walk on.
 
 Tap Save, load while exploring to use one of five slots. On the title screen, tap
 Load a slot. A slot holds what a normal save holds: loading it starts the saved room
-again, and a fight in progress is not kept. The slots are the files
+again, and a fight in progress is not kept. While a story scene or a talk is running, the port
+refuses to save, because the story could not go on from there. Up to test 21 it did not refuse:
+if someone is missing after a load, use an older save. The slots are the files
 `quicksave_0.pec` to `quicksave_4.pec` in `sdmc:/parasite-eve/`. A load starts
 the room again and puts Aya back where she stood, from the `.pos` file beside each save. The game's own
 save points and memory cards work as before.
@@ -139,6 +141,22 @@ The PlayStation put every corner of a character on a whole dot, which made them
 wobble. This version keeps sixteenths of a dot. To see the characters as they were,
 put an empty file named `whole-dots.txt` in `sdmc:/parasite-eve/`.
 
+## HD textures
+
+A DuckStation texture pack for Parasite Eve can replace the textures of characters
+and objects. This kit contains no such pack.
+
+1. Extract the pack on a computer.
+2. Open `tools/hd-textures.html` from this kit in Chrome or Edge, and choose the
+   pack's folder. Do the quick check first.
+3. Copy the files that it makes to `sdmc:/parasite-eve/hd/`.
+4. Play for a few minutes. Options shows how many textures were replaced, for
+   example "HD: 12", and `log.txt` has the details.
+
+Pictures are used if their names start with `texpage-P4`, `texpage-P8`, `texupload-P4`,
+or `texupload-P8`. The page lists the others. A texture appears after a moment, and some keep their original look, because their colours must fit exactly.
+To switch it off, rename the folder `hd`.
+
 ## If something goes wrong
 
 Open an issue with these files from `sdmc:/parasite-eve/`:
@@ -159,6 +177,8 @@ Never send disc files.
 | `scripts/sources.py` | Lists the files to compile |
 | `scripts/make_loop.py` | Cuts the main loop out of the downloaded source |
 | `port/gpu_3ds.c`, `port/ps1.v.pica` | PlayStation graphics on the 3DS graphics chip |
+| `port/hd_3ds.inc` | Finds and shows HD textures |
+| `tools/hd-textures.html` | Makes a DuckStation pack ready for the 3DS, in a browser |
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
 | `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
 | `port/touch_3ds.c` | Touch screen in the style of the game's windows |
