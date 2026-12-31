@@ -15,6 +15,7 @@
 #include "pe1/scene_dispatch.h"
 #include "ui/pe_ui.h"
 #include "port_3ds.h"
+#include "pe1/battle_saved_state.h"
 
 #define FOLDER "sdmc:/parasite-eve/"
 
@@ -194,17 +195,32 @@ static int SaveNow(void *ctx, void *user) { // in the same frame as the save, so
     return 0;
 }
 void Port_QuickLoad(int slot) { Quick(slot, "Load"); }
-// A save also holds which of Aya's bodies (coat or dress) and which day's pictures were in memory. The game
-// loads saves from the title only, where nothing is in memory yet. A quick load inside the game must not
-// believe the save: with the body of one and the fight moves of the other, she was torn apart in fights.
+// A save also holds which of Aya's bodies (coat or dress) and which moves were in memory. The moves go by the
+// kind of weapon she holds, though the game's source calls that number the story day. From the title the game
+// forgets both itself, and takes the kind from the save. A quick load inside the game must not believe the
+// save: with the body of one and the moves of the other, she was torn apart. The kind is still needed until the
+// room loads, so it is only forgotten there. Test 27 forgot it at once, and then wrote saves without it: for
+// those it is taken from the weapon in the save.
 int __real_Save_DeserializeTail(void);
+int __real_Scene_SetStoryDay(s32 kind);
+static bool other_moves;
 int __wrap_Save_DeserializeTail(void) {
     int body = g_GameState.loaded_entity_bank, r = __real_Save_DeserializeTail();
     if (r) return r;
+    int kind = g_AyaBattleState.action ? g_AyaBattleState.action->words[1] >> 16 & 0xFF : 0;
+    if ((u32)g_GameState.pending_story_day - 1 >= 8) {
+        Port_Log("the save has no moves, weapon kind %d", kind);
+        g_GameState.pending_story_day = g_GameState.current_story_day = (s8)((u32)kind - 1 < 8 ? kind : 1);
+    }
     Port_Log("body %d in memory, %d in the save: loaded again", body, g_GameState.loaded_entity_bank);
     g_GameState.loaded_entity_bank = 0;
-    g_GameState.pending_story_day = 0;
+    other_moves = true;
     return 0;
+}
+int __wrap_Scene_SetStoryDay(s32 kind) { // -1: from the title, "the one in the save"
+    if (other_moves && kind != -1) g_GameState.pending_story_day = 0;
+    other_moves = false;
+    return __real_Scene_SetStoryDay(kind);
 }
 
 static void SpeedChanged(void) { Port_SetSpeed((int)pe_speed_wanted()); }

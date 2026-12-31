@@ -65,6 +65,7 @@ typedef struct {
     float busy;     // dots drawn with it a picture, lately
     u8 stp;         // palette holds 1: opaque colours, 2: see-through colours
     bool stp_known;
+    u8 art;         // menu labels and numbers: 0 not looked at yet, 1 none, else 2 + a bit for each area
     u8 letters;     // the game's Latin letters: 0 not looked at yet, 1 no, 2 yes
 } TexEntry;
 
@@ -435,7 +436,8 @@ static void NoFast(TexEntry* e) {
 static C3D_Tex* HdOf(TexEntry* e, const Vtx* v, int n);
 static bool Gpu3ds_HasHd(void);
 static C3D_Tex* LettersOf(TexEntry* e, const Vtx* v, int n);
-static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to draw from
+static C3D_Tex* ArtOf(TexEntry* e, Vtx* v, int n);
+static C3D_Tex* Fastest(TexEntry* e, Vtx* v, int n) { // which copy to draw from
     PICK_ALL;
     float dots = 0;
     for (int i = 0; i + 2 < n; i += 3) {
@@ -445,7 +447,11 @@ static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to dra
     if (dots > 71680) dots = 71680;
     e->busy += dots * 0.125f;
     g_port.drawn_dots += (u32)dots;
-    if (sx == 2 && e->depth == 0) { C3D_Tex* t = LettersOf(e, v, n); if (t) return t; }
+    if (sx == 2 && e->depth == 0) {
+        C3D_Tex* t = LettersOf(e, v, n);
+        if (!t) t = ArtOf(e, v, n);
+        if (t) return t;
+    }
     if (e->hd) { C3D_Tex* t = HdOf(e, v, n); if (t) return t; }
     if (!e->fast || fast[e->fast - 1].stale) return &e->tex;
     g_port.fast_dots += (u32)dots;
@@ -532,7 +538,7 @@ static void InvalidateTextures(int x, int y, int w, int h) {
                 }
             }
         }
-        if (hit) e->letters = 0;
+        if (hit) e->letters = e->art = 0;
         if (hit && !e->hd) e->hd_state = 0, e->changed = frame_no; // perhaps an HD piece fits now
         if (!(hit & e->cells)) continue;
         if (Finished(e->last_frame)) {
@@ -695,7 +701,7 @@ static TexEntry* GetTexture(u16 tpage, u16 clut, int variant, u64 want) {
             e->depth = (u8)depth;
             e->cells = 0;
             e->stp_known = false;
-            e->letters = 0;
+            e->letters = e->art = 0;
             e->live = true;
             e->changed = frame_no;
             e->hd_state = 0;
@@ -781,6 +787,113 @@ static C3D_Tex* LettersOf(TexEntry* e, const Vtx* v, int n) {
     pick[0] = 256; pick[1] = 64; pick[2] = pick[3] = 0;
     pick_hd = flat_shape ? 2 : 1;
     return t;
+}
+
+// ---------------------------------------------------------------- the same for menu labels and numbers
+#include "art_3ds.inc"
+#define ART_SETS 8 // each an area of a page in one set of colours
+static const struct { u8 page, x, y, w, h; u16 tw, th; } art_area[3] = {
+    {7, 0, 116, 255, 98, 512, 256},      // the yellow labels
+    {7, 128, 164, 127, 8, 256, 16},      // counts
+    {4 | 16, 0, 224, 255, 32, 512, 64}}; // the fight's numbers
+static struct { C3D_Tex tex; u64 colours; u32 last_frame; u8 area; bool has_mem; } art_sets[ART_SETS];
+
+static u16 Between(u16 a, u16 b, int part) { // part: 0 all a, 15 all b
+    u16 c = 1;
+    for (int k = 1; k < 16; k += 5) c |= (u16)((((a >> k & 31) * (15 - part) + (b >> k & 31) * part + 7) / 15) << k);
+    return c;
+}
+static int ArtDot(int gx, int gy, int u, int v) { return u < 0 || u > 255 ? 0 : vram[gy * 32 + v][gx * 64 + (u >> 2)] >> (u & 3) * 4 & 15; }
+// The coloured stripe behind a label. The old letters are baked into it: there its top line tells the colour.
+static int ArtStripe(const Art* a, int gx, int gy, int u, int v) {
+    if (u < a->x || u >= a->x + a->w || v < a->y || v >= a->y + a->h) return 0;
+    int d = ArtDot(gx, gy, u, v);
+    if (d < 12) return d;
+    bool on = false; // does the stripe go on to the right of the letters?
+    for (int x = u + 1; x < a->x + a->w && !on; x++) { int q = ArtDot(gx, gy, x, v); on = q && q < 12; }
+    if (!on) return 0;
+    for (int y = a->y; y < v; y++) { int q = ArtDot(gx, gy, u, y); if (q && q < 12) return q; }
+    return 0;
+}
+static void ArtDraw(const Art* a, C3D_Tex* t, int area, int gx, int gy, const u16* lut) {
+    static const u8 ink[4] = {15, 8, 0, 14}, edge[4] = {12, 1, 0, 1};
+    static u8 stripe[14][74];
+    if (a->kind == 0) for (int y = 0; y < a->h + 2; y++) for (int x = 0; x < a->w + 2; x++) stripe[y][x] = (u8)ArtStripe(a, gx, gy, a->x + x - 1, a->y + y - 1);
+    int ox = (a->x - art_area[area].x) * 2, oy = (a->y - art_area[area].y) * 2;
+    for (int y = 0; y < a->h * 2; y++)
+        for (int x = 0; x < a->w * 2; x++) {
+            char ch = a->dots[y * a->w * 2 + x];
+            int c = ch == '.' ? -1 : ch > '9' ? ch - 'a' + 10 : ch - '0';
+            u16 dot = 0;
+            if (c >= 0) {
+                u16 e = lut[edge[a->kind]];
+                dot = e & 1 ? Between(e, lut[ink[a->kind]], c) : c > 6 ? lut[ink[a->kind]] : 0;
+            } else if (a->kind == 0) { // twice as fine: blend with the neighbours, and round the slanted end
+                const u8 *m = &stripe[y / 2 + 1][x / 2 + 1], *side = m + (x & 1 ? 1 : -1), *up = m + (y & 1 ? 74 : -74);
+                if (!*m) dot = *side && *up ? lut[*side] : 0;
+                else if (*side || *up || !(x & 1)) dot = Between(lut[*m], lut[*side ? *side : *m], *side ? 5 : 0);
+            }
+            HD_AT((u16*)t->data, art_area[area].tw, ox + x, oy + y) = dot;
+        }
+}
+static C3D_Tex* ArtOf(TexEntry* e, Vtx* v, int n) {
+    int page = e->key & 31, gx = page & 15, gy = page & 16 ? 8 : 0, clut = e->key >> 16 & 0x7FFF;
+    if ((page != art_area[0].page && page != art_area[2].page) || e->art == 1 || e->twin != TWIN_NONE) return NULL;
+    if (!e->art) {
+        // Only the blocks that hold them: fights draw in others of the same page.
+        for (int i = gy ? 7 : 3; i < (gy ? 8 : 7); i++) if (!cpu_ok[gy + i][gx]) return NULL;
+        e->art = 1;
+        for (int k = 0; k < 3; k++) {
+            if (art_area[k].page != page) continue;
+            static XXH3_state_t state;
+            XXH3_64bits_reset(&state);
+            int px = gx * 64, py = gy * 32;
+            if (k == 0) {
+                for (int y = 116; y < 214; y++) XXH3_64bits_update(&state, &vram[py + y][px + 16], 96);
+                for (int y = 128; y < 152; y++) XXH3_64bits_update(&state, &vram[py + y][px], 32);
+            } else for (int y = k == 1 ? 164 : 224; y < (k == 1 ? 171 : 248); y++) XXH3_64bits_update(&state, &vram[py + y][px + (k == 1 ? 32 : 0)], k == 1 ? 64 : 52);
+            if (XXH3_64bits_digest(&state) == hd_art_dots[k]) e->art = (e->art == 1 ? 2 : e->art) | 4 << k;
+        }
+        if (e->art == 1) return NULL;
+    }
+    int x0 = v[0].u, x1 = x0, y0 = v[0].v, y1 = y0, area = -1;
+    for (int i = 1; i < n; i++) { x0 = Min(x0, v[i].u); x1 = Max(x1, v[i].u); y0 = Min(y0, v[i].v); y1 = Max(y1, v[i].v); }
+    // Shapes with four corners point at the middle of a dot, which would be the second half of it here.
+    int half = (x0 & SUB - 1) == SUB / 2 && (y0 & SUB - 1) == SUB / 2 ? SUB / 2 : 0;
+    x0 -= half; x1 -= half; y0 -= half; y1 -= half;
+    for (int i = 0; i < (int)(sizeof hd_art / sizeof *hd_art) && area < 0; i++) {
+        const Art* a = &hd_art[i];
+        if (art_area[a->area].page == page && x0 >= a->x * SUB && x1 <= (a->x + a->w) * SUB && y0 >= a->y * SUB && y1 <= (a->y + a->h) * SUB) area = a->area;
+    }
+    if (area < 0 || !(e->art & 4 << area) || !cpu_ok[clut >> 11][(clut & 63) >> 2]) return NULL;
+    u16 lut[16];
+    const u16* row = &vram[clut >> 6][(clut & 63) * 16];
+    for (int i = 0; i < 16; i++) lut[i] = ToPica(row[i], Alpha(row[i], e->key >> 7 & 3));
+    u64 colours = XXH3_64bits(lut, sizeof lut);
+    int best = -1;
+    for (int i = 0; i < ART_SETS; i++) {
+        if (art_sets[i].has_mem && art_sets[i].area == area && art_sets[i].colours == colours) { best = i; goto found; }
+        if (art_sets[i].has_mem && !Finished(art_sets[i].last_frame)) continue;
+        if (best < 0 || (art_sets[best].has_mem && (!art_sets[i].has_mem || art_sets[i].last_frame < art_sets[best].last_frame))) best = i;
+    }
+    if (best < 0) return NULL;
+    if (art_sets[best].has_mem) { C3D_TexDelete(&art_sets[best].tex); art_sets[best].has_mem = false; }
+    C3D_Tex* t = &art_sets[best].tex;
+    if (!C3D_TexInit(t, art_area[area].tw, art_area[area].th, GPU_RGBA5551)) return NULL;
+    C3D_TexSetFilter(t, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    memset(t->data, 0, t->size);
+    art_sets[best].has_mem = true;
+    art_sets[best].area = (u8)area;
+    art_sets[best].colours = colours;
+    for (int i = 0; i < (int)(sizeof hd_art / sizeof *hd_art); i++) if (hd_art[i].area == area) ArtDraw(&hd_art[i], t, area, gx, gy, lut);
+    GSPGPU_FlushDataCache(t->data, t->size);
+found:
+    art_sets[best].last_frame = frame_no;
+    if (half) for (int i = 0; i < n; i++) v[i].u -= half, v[i].v -= half;
+    pick[0] = art_area[area].tw / 2; pick[1] = art_area[area].th / 2; pick[2] = art_area[area].x; pick[3] = art_area[area].y;
+    pick_hd = flat_shape ? 2 : 1;
+    return &art_sets[best].tex;
 }
 static bool Gpu3ds_HasHd(void) { return hd_count + hd_sents > 0 && hd_file[0]; }
 static void HdUsed(TexEntry* e) { for (int i = e->hd; i; i = hd[i - 1].next) if (hd[i - 1].last_frame + 1 >= frame_no) hd[i - 1].last_frame = frame_no; }

@@ -205,7 +205,7 @@ def main():
     elf = os.path.join(work, name + '.elf')
     rsp = os.path.join(work, 'objects.txt')
     open(rsp, 'w').write('\n'.join('"%s"' % o.replace('\\', '/') for o in objs))
-    run([t['cc'], *ARCH, *t['link'], '@' + rsp, sdl, *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + elf + '.map', '-o', elf])
+    run([t['cc'], *ARCH, *t['link'], '@' + rsp, sdl, *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=Scene_SetStoryDay,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + elf + '.map', '-o', elf])
     smdh = os.path.join(work, name + '.smdh')
     run([t['smdh'], '--create', 'Parasite Eve showcase' if args.showcase else 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
     dst = os.path.join(args.out, name + '.3dsx')
