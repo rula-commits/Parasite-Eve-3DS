@@ -56,6 +56,8 @@ typedef struct {
     s16 next;       // hash chain
     u8 depth;
     bool live, has_mem;
+    u8 fast;        // 1 + its place in video memory, 0: none
+    float busy;     // dots drawn with it a picture, lately
     u8 stp;         // palette holds 1: opaque colours, 2: see-through colours
     bool stp_known;
 } TexEntry;
@@ -73,6 +75,7 @@ static C3D_Tex vram_tex, mid_tex, eye_tex; // eye: the first 512x512 dots as the
 static C3D_RenderTarget *vram_target, *mid_target, *eye_target, *top_target, *top_right_target, *top_wide_target;
 static bool eyes;
 static float eye_strength;
+static bool rocking; // both eyes get the moving view
 static bool eye_ok[16]; // rows of 32 lines in which eye_tex is up to date
 static u32 eye_begun;   // the picture whose drawing has started there
 static DVLB_s* dvlb;
@@ -97,6 +100,12 @@ static float draw_ms;    // chip time of the last whole picture
 
 static TexEntry entries[MAX_TEX];
 static s16 hash_head[HASH];
+// The busiest textures have a copy in the chip's own memory, which it reads two to
+// three times as fast (measured by the CitroGX project). There is room for few.
+#define FAST 6
+typedef struct { C3D_Tex tex; TexEntry* of; u32 last_frame; bool stale; } Fast;
+static Fast fast[FAST];
+static int fasts = -1; // -1: not asked for yet
 static Stage stages[STAGES];
 
 static int sx = 1; // 2: sharp mode, the game's picture drawn at 640x448
@@ -404,6 +413,58 @@ static void EnsureCpu(int x0, int y0, int x1, int y1) {
 }
 
 // ---------------------------------------------------------------- textures
+static void NoFast(TexEntry* e) {
+    if (e->fast) fast[e->fast - 1].of = NULL;
+    e->fast = 0;
+}
+static C3D_Tex* Fastest(TexEntry* e, const Vtx* v, int n) { // which copy to draw from
+    float dots = 0;
+    for (int i = 0; i + 2 < n; i += 3) {
+        float a = (float)(v[i + 1].x - v[i].x) * (v[i + 2].y - v[i].y) - (float)(v[i + 2].x - v[i].x) * (v[i + 1].y - v[i].y);
+        dots += (a < 0 ? -a : a) / (2 * SUB * SUB);
+    }
+    if (dots > 71680) dots = 71680;
+    e->busy += dots * 0.125f;
+    g_port.drawn_dots += (u32)dots;
+    if (!e->fast || fast[e->fast - 1].stale) return &e->tex;
+    g_port.fast_dots += (u32)dots;
+    fast[e->fast - 1].last_frame = frame_no;
+    return &fast[e->fast - 1].tex;
+}
+// At most one copy a picture, while the chip has nothing to do.
+static void MakeFast(void) {
+    if (fasts < 0) { // after everything else has its place
+        fasts = 0;
+        while (fasts < FAST && vramSpaceFree() > 192 * 1024 && C3D_TexInitVRAM(&fast[fasts].tex, 256, 256, GPU_RGBA5551)) {
+            C3D_TexSetFilter(&fast[fasts].tex, GPU_NEAREST, GPU_NEAREST);
+            C3D_TexSetWrap(&fast[fasts].tex, GPU_REPEAT, GPU_REPEAT);
+            fasts++;
+        }
+        Port_Log("room for %d textures in video memory, %lu KB left", fasts, (unsigned long)vramSpaceFree() / 1024);
+    }
+    int best = -1, to = -1;
+    for (int i = 0; i < fasts; i++)
+        if (fast[i].of && fast[i].stale && fast[i].last_frame != frame_no) best = (int)(fast[i].of - entries), to = i;
+    if (best < 0) {
+        for (int i = 0; i < MAX_TEX; i++)
+            if (entries[i].live && !entries[i].fast && entries[i].busy > 3000 && (best < 0 || entries[i].busy > entries[best].busy)) best = i;
+        for (int i = 0; best >= 0 && i < fasts; i++) {
+            if (fast[i].last_frame == frame_no) continue; // the list that is about to go uses it
+            if (!fast[i].of) { to = i; break; }
+            if (fast[i].of->busy * 1.5f < entries[best].busy && (to < 0 || fast[i].of->busy < fast[to].of->busy)) to = i;
+        }
+    }
+    for (int i = 0; i < MAX_TEX; i++) entries[i].busy *= 0.875f;
+    if (best < 0 || to < 0) return;
+    TexEntry* e = &entries[best];
+    if (fast[to].of && fast[to].of != e) fast[to].of->fast = 0;
+    fast[to].of = e;
+    fast[to].stale = false;
+    e->fast = (u8)(to + 1);
+    GSPGPU_FlushDataCache(e->tex.data, e->tex.size);
+    C3D_SyncTextureCopy((u32*)e->tex.data, 0, (u32*)fast[to].tex.data, 0, e->tex.size, 8);
+    g_port.fast_copies++;
+}
 
 static u32 HashKey(u32 key, u32 tw) { return (key * 2654435761u ^ tw * 40503u) >> 22; }
 
@@ -413,6 +474,8 @@ static void Unlink(int i) {
     while (*p >= 0 && *p != i) p = &entries[*p].next;
     if (*p == i) *p = e->next;
     e->live = false;
+    NoFast(e);
+    e->busy = 0;
 }
 
 static void PageRect(const TexEntry* e, int* x, int* y, int* w) {
@@ -561,6 +624,7 @@ static void DecodeCells(TexEntry* e, u64 want) {
         }
     }
     e->cells |= want;
+    if (e->fast) fast[e->fast - 1].stale = true;
 }
 
 static u64 CellMask(int u0, int v0, int u1, int v1) { // inclusive texel range, may wrap
@@ -681,9 +745,10 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             PrepareArea();
             e->last_frame = frame_no;
             moving = pending_move;
-            Record(&e->tex, 256, 256, B_OPAQUE, x0, y0, x1, y1, v, n);
+            Record(Fastest(e, v, n), 256, 256, B_OPAQUE, x0, y0, x1, y1, v, n);
             moving = false;
             e->last_frame = frame_no;
+            if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
         }
     }
     if (kinds & 2) {
@@ -693,9 +758,10 @@ static void Emit(Vtx* v, int n, bool textured, bool semi, u16 tpage, u16 clut, u
             if (abr == 3)
                 for (int i = 0; i < n; i++) v[i].r >>= 2, v[i].g >>= 2, v[i].b >>= 2;
             moving = pending_move;
-            Record(&e->tex, 256, 256, modes[abr], x0, y0, x1, y1, v, n);
+            Record(Fastest(e, v, n), 256, 256, modes[abr], x0, y0, x1, y1, v, n);
             moving = false;
             e->last_frame = frame_no;
+            if (e->fast) fast[e->fast - 1].last_frame = frame_no; // Record may have started a new list
         }
     }
 }
@@ -798,16 +864,16 @@ static u32 UvSum(const int* u, const int* v, int n) {
     return sum;
 }
 
-// Finds how far a shape's corners are from halfway between its last place and this one.
+// Finds how far a shape's corners are from halfway between its last place and this one, all in sixteenths of a dot.
 static bool Halfway(const void* packet, const int* x, const int* y, int n, u32 id, u32 uv, int* dx, int* dy) {
     Pair* p = PairOf(PairFind(packet));
     if (!p) return false;
     bool same = p->frame && p->frame + 1 == pair_frame && p->count == n && p->id == id && p->uv == uv;
-    for (int i = 0; i < n && same; i++) same = abs(x[i] - p->x[i]) <= 32 && abs(y[i] - p->y[i]) <= 32;
+    for (int i = 0; i < n && same; i++) same = abs(x[i] - p->x[i]) <= 32 * SUB && abs(y[i] - p->y[i]) <= 32 * SUB;
     bool camera = !same && p->background && camera_known;
     for (int i = 0; i < n; i++) {
-        dx[i] = same ? (p->x[i] - x[i]) * SUB / 2 : camera_dx * SUB / 2;
-        dy[i] = same ? (p->y[i] - y[i]) * SUB / 2 : camera_dy * SUB / 2;
+        dx[i] = same ? (p->x[i] - x[i]) / 2 : camera_dx * SUB / 2;
+        dy[i] = same ? (p->y[i] - y[i]) / 2 : camera_dy * SUB / 2;
         p->x[i] = (s16)x[i];
         p->y[i] = (s16)y[i];
     }
@@ -842,6 +908,53 @@ static u8 SidePainted(int x, int y) { // its own distance, or the floor's where 
     return SideOf(floor > own ? floor : own);
 }
 
+// ---------------------------------------------------------------- camera mode
+// Everything but text and gauges is drawn `view_zoom` times as large around a
+// point, before it becomes sixteenths of a dot, so that close-ups stay sharp.
+static bool view_on;
+static float view_zoom, view_x, view_y;
+static struct { const void *from, *to; } view_fine[80];
+static int view_fines;
+void Gpu3ds_View(bool on, float zoom, float cx, float cy) {
+    view_on = on; view_zoom = zoom; view_x = cx; view_y = cy;
+    view_fines = 0;
+}
+void Gpu3ds_ViewFine(const void* from, const void* to) {
+    if (view_fines < 80) view_fine[view_fines].from = from, view_fine[view_fines++].to = to;
+}
+static bool ViewFine(const void* p) {
+    for (int i = 0; i < view_fines; i++) if (p >= view_fine[i].from && p < view_fine[i].to) return true;
+    return false;
+}
+static bool ViewMoves(void) { return g_depth.layer >= 8; }
+// A corner in sixteenths of a dot. Bits 11 to 15 repeat the sign, or hold a fraction (fine_3ds.c).
+static inline int Sixteenths(u32 half) {
+    int i = (int)((half & 0x7FF) ^ 0x400) - 0x400, extra = (int)(half >> 11 & 31) ^ (i < 0 ? 31 : 0);
+    return extra >= 8 && extra < 24 ? i * SUB + extra - 16 : i * SUB;
+}
+// Corners in dots, from the packet's own numbers. false: nothing of it is in the picture.
+static bool ViewCorners(const void* words, const u32* xy, int n, float* x, float* y) {
+    bool fine = ViewFine(words);
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        x[i] = fine ? (s16)xy[i] / 8.0f : Sixteenths(xy[i] & 0xFFFF) / 16.0f;
+        y[i] = fine ? (s16)(xy[i] >> 16) / 8.0f : Sixteenths(xy[i] >> 16) / 16.0f;
+        x0 = x[i] < x0 ? x[i] : x0; x1 = x[i] > x1 ? x[i] : x1;
+        y0 = y[i] < y0 ? y[i] : y0; y1 = y[i] > y1 ? y[i] : y1;
+    }
+    if (!ViewMoves() || (x0 <= 0 && x1 >= 319 && y0 <= 0 && y1 >= 200)) return true; // a flash covers the picture as it is
+    for (int i = 0; i < n; i++) {
+        x[i] = (x[i] - view_x) * view_zoom + 160;
+        y[i] = (y[i] - view_y) * view_zoom + 112;
+        x[i] = x[i] < -1000 ? -1000 : x[i] > 1400 ? 1400 : x[i];
+        y[i] = y[i] < -1000 ? -1000 : y[i] > 1400 ? 1400 : y[i];
+    }
+    x0 = (x0 - view_x) * view_zoom + 160; x1 = (x1 - view_x) * view_zoom + 160;
+    y0 = (y0 - view_y) * view_zoom + 112; y1 = (y1 - view_y) * view_zoom + 112;
+    return x1 > -2 && x0 < 322 && y1 > -2 && y0 < 242;
+}
+static s16 Unit(float v) { return (s16)(v * SUB + (v < 0 ? -0.5f : 0.5f)); }
+
 static inline int S11(int v) { return ((v & 0x7FF) ^ 0x400) - 0x400; }
 
 static int GridX(int x) { return grid_src == grid_dst ? x : x * (int)grid_dst / (int)grid_src; }
@@ -862,12 +975,16 @@ int Draw_PushPrim(u_long* words, int max_len) {
         // PS1 pixels are sampled at whole coordinates and 3DS ones at their middle.
         int shx = sx == 2 ? 3 : 7, shy = shx;
         u8 side = SideFlat();
+        u32 raw_xy[4];
+        int fx16[4], fy16[4];
         for (int i = 0; i < count; i++) {
-            u32 xy = words[at++];
+            u32 xy = raw_xy[i] = words[at++];
             px[i] = GridX(S11(xy)) + ofs_x;
             py[i] = S11(xy >> 16) + ofs_y;
-            v[i].x = (s16)(px[i] * SUB + shx);
-            v[i].y = (s16)(py[i] * SUB + shy);
+            fx16[i] = grid_src == grid_dst ? Sixteenths(xy & 0xFFFF) : (px[i] - ofs_x) * SUB;
+            fy16[i] = Sixteenths(xy >> 16);
+            v[i].x = (s16)(fx16[i] + ofs_x * SUB + shx);
+            v[i].y = (s16)(fy16[i] + ofs_y * SUB + shy);
             if (raw) v[i].r = v[i].g = v[i].b = 128;
             else v[i].r = colour, v[i].g = colour >> 8, v[i].b = colour >> 16;
             v[i].a = side;
@@ -883,12 +1000,20 @@ int Draw_PushPrim(u_long* words, int max_len) {
             }
             if (gouraud && i + 1 < count) colour = words[at++];
         }
+        if (view_on) {
+            float fx[4], fy[4];
+            if (!ViewCorners(words, raw_xy, count, fx, fy)) return at;
+            for (int i = 0; i < count; i++) {
+                px[i] = (int)fx[i] + ofs_x;
+                py[i] = (int)fy[i] + ofs_y;
+                v[i].x = (s16)(Unit(fx[i]) + ofs_x * SUB + shx);
+                v[i].y = (s16)(Unit(fy[i]) + ofs_y * SUB + shy);
+            }
+        }
         if (side != 128 && Min(Min(px[0], px[1]), px[2]) <= ofs_x && Max(Max(px[0], px[1]), px[2]) >= ofs_x + 319)
             for (int i = 0; i < count; i++) v[i].a = 128; // fades and the like cover the whole picture
-        int gx[4], gy[4];
-        for (int i = 0; i < count; i++) gx[i] = px[i] - ofs_x, gy[i] = py[i] - ofs_y;
         int dx[4], dy[4];
-        bool moves = interp_on && Halfway(words, gx, gy, count, textured ? (u32)tpage << 16 | clut : 0x8000u,
+        bool moves = interp_on && !view_on && Halfway(words, fx16, fy16, count, textured ? (u32)tpage << 16 | clut : 0x8000u,
                                           textured ? UvSum(tu, tv, count) : 0, dx, dy);
         Vtx out[6];
         int n = 0, u0 = 255, v0 = 255, u1 = 0, v1 = 0;
@@ -896,7 +1021,7 @@ int Draw_PushPrim(u_long* words, int max_len) {
             int a = t ? 1 : 0, b = t ? 3 : 1, c = 2;
             int w = Max(px[a], Max(px[b], px[c])) - Min(px[a], Min(px[b], px[c]));
             int h = Max(py[a], Max(py[b], py[c])) - Min(py[a], Min(py[b], py[c]));
-            if (w > 1023 || h > 511) continue;
+            if (!view_on && (w > 1023 || h > 511)) continue;
             if (moves) {
                 move_x[n] = dx[a]; move_x[n + 1] = dx[b]; move_x[n + 2] = dx[c];
                 move_y[n] = dy[a]; move_y[n + 1] = dy[b]; move_y[n + 2] = dy[c];
@@ -925,6 +1050,12 @@ int Draw_PushPrim(u_long* words, int max_len) {
         for (int i = 0; i < points; i++) {
             u32 xy = words[at++];
             int x = GridX(S11(xy)) + ofs_x, y = S11(xy >> 16) + ofs_y;
+            if (view_on) {
+                float fx, fy;
+                ViewCorners(words, &xy, 1, &fx, &fy);
+                x = (int)(fx + 1000.5f) - 1000 + ofs_x;
+                y = (int)(fy + 1000.5f) - 1000 + ofs_y;
+            }
             if (i) {
                 int dx = abs(x - lx), dy = abs(y - ly);
                 int xa = lx, ya = ly, xb = x, yb = y, ox = 0, oy = 0;
@@ -968,6 +1099,21 @@ int Draw_PushPrim(u_long* words, int max_len) {
     u8 r = raw ? 128 : colour, g = raw ? 128 : colour >> 8, b = raw ? 128 : colour >> 16;
     Quad(q, x, y, x + dw, y + h, u, tv, u + w, tv + h, r, g, b);
     int gx = x - ofs_x, gy = y - ofs_y, dx, dy;
+    if (view_on) { // both corners by themselves, so that neighbouring tiles share an edge
+        bool fine = ViewFine(words);
+        u32 to = fine ? (u16)((s16)xy + w * 8) | (u32)(u16)((s16)(xy >> 16) + h * 8) << 16 : ((xy & 0x7FF) + w & 0x7FF) | ((xy >> 16 & 0x7FF) + h & 0x7FF) << 16;
+        u32 corners[2] = {xy, to};
+        float fx[2], fy[2];
+        if (!ViewCorners(words, corners, 2, fx, fy)) return at;
+        s16 x0 = (s16)(Unit(fx[0]) + ofs_x * SUB), x1 = (s16)(Unit(fx[1]) + ofs_x * SUB), y0 = (s16)(Unit(fy[0]) + ofs_y * SUB), y1 = (s16)(Unit(fy[1]) + ofs_y * SUB);
+        q[0].x = q[2].x = q[5].x = x0; q[1].x = q[3].x = q[4].x = x1;
+        q[0].y = q[1].y = q[3].y = y0; q[2].y = q[4].y = q[5].y = y1;
+        for (int i = 0; textured && i < 6; i++) { // a hair inside, so that no dot is taken from the next tile
+            q[i].u += i == 0 || i == 2 || i == 5 ? 1 : -1;
+            q[i].v += i == 0 || i == 1 || i == 3 ? 1 : -1;
+        }
+        if (fine) gx = (s16)xy / 8, gy = (s16)(xy >> 16) / 8;
+    }
     if (eyes && g_depth.layer >= 0 && (gx > 0 || gx + dw < 320)) {
         if (g_depth.layer < 8 || g_depth.aya <= 0) {
             u8 side = SideFlat();
@@ -979,7 +1125,8 @@ int Draw_PushPrim(u_long* words, int max_len) {
             q[4].a = SidePainted(gx + dw, gy + h);
         }
     }
-    if (interp_on && Halfway(words, &gx, &gy, 1, (u32)cur_tpage << 16 | clut, u | tv << 8 | w << 16 | h << 24, &dx, &dy)) {
+    int wx = gx * SUB, wy = gy * SUB;
+    if (interp_on && !view_on && Halfway(words, &wx, &wy, 1, (u32)cur_tpage << 16 | clut, u | tv << 8 | w << 16 | h << 24, &dx, &dy)) {
         for (int i = 0; i < 6; i++) move_x[i] = dx, move_y[i] = dy;
         pending_move = true;
     }
@@ -1141,6 +1288,24 @@ void Gpu3ds_Read(int x, int y, int w, int h, u16* out) {
     for (int j = 0; j < h; j++) memcpy(out + j * w, &vram[y + j][x], w * 2);
 }
 
+void Gpu3ds_ReadSharp(int x, int y, int w, int h, u16* out) {
+    Gpu3ds_Submit(false);
+    WaitChip();
+    int r0 = y * sx & ~7, r1 = ((y + h) * sx + 7) & ~7;
+    u32 bytes = (r1 - r0) * TW * 2;
+    u16* mem = readback + r0 * TW;
+    GSPGPU_InvalidateDataCache(mem, bytes);
+    ChipIdle();
+    C3D_SyncTextureCopy((u32*)((u16*)vram_tex.data + r0 * TW), 0, (u32*)mem, 0, bytes, 8);
+    WaitChip(); // as in EnsureCpu: that wait can end early
+    GSPGPU_InvalidateDataCache(mem, bytes);
+    for (int py = y * sx; py < (y + h) * sx; py++) {
+        const u16* line = readback + (py >> 3) * TW * 8;
+        const u8* m = morton[py & 7];
+        for (int px = x * sx; px < (x + w) * sx; px++) *out++ = FromPica(line[(px >> 3) * 64 + m[px & 7]]);
+    }
+}
+
 // ---------------------------------------------------------------- hand-over to the chip
 
 // w, h: units across the whole target; top: first line shown in it
@@ -1203,7 +1368,12 @@ static void SetCommon(void) {
 }
 
 static Stage* movie_stage;
-static C3D_Tex panel_tex;
+// The touch screen's picture, twice: the chip may still be drawing from one while
+// the other is painted. A half-painted one would stay up while a save is written.
+static C3D_Tex panel_tex[2];
+static int panel_cur;
+static bool panel_sent;
+static struct { s16 x0, y0, x1, y1; } panel_old[2]; // what each still has to be given
 static C3D_RenderTarget* bottom_target;
 static bool bottom_on, bottom_mirror, bottom_dirty;
 
@@ -1238,9 +1408,12 @@ static void PictureQuad(Vtx* q, float x, float y, float dw, float dh, int u0, in
 
 void Gpu3ds_BottomStart(void) {
     if (!bottom_target) {
-        if (!C3D_TexInit(&panel_tex, 512, 256, GPU_RGB565)) return;
-        memset(panel_tex.data, 0, panel_tex.size);
-        C3D_TexSetFilter(&panel_tex, GPU_NEAREST, GPU_NEAREST);
+        for (int i = 0; i < 2; i++) {
+            if (!C3D_TexInit(&panel_tex[i], 512, 256, GPU_RGB565)) return;
+            memset(panel_tex[i].data, 0, panel_tex[i].size);
+            C3D_TexSetFilter(&panel_tex[i], GPU_NEAREST, GPU_NEAREST);
+            panel_old[i].x0 = panel_old[i].y0 = 512;
+        }
         bottom_target = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, -1);
         if (!bottom_target) return;
     }
@@ -1259,7 +1432,15 @@ void Gpu3ds_MirrorBottom(bool on) { bottom_mirror = on; bottom_dirty = true; }
 bool Gpu3ds_BottomDirty(void) { return bottom_on && bottom_dirty; }
 void Gpu3ds_Panel(const u16* src, int x0, int y0, int x1, int y1) {
     if (!bottom_on) return;
-    u16* base = panel_tex.data;
+    for (int i = 0; i < 2; i++) {
+        panel_old[i].x0 = Min(panel_old[i].x0, x0); panel_old[i].y0 = Min(panel_old[i].y0, y0);
+        panel_old[i].x1 = Max(panel_old[i].x1, x1); panel_old[i].y1 = Max(panel_old[i].y1, y1);
+    }
+    if (panel_sent) panel_cur ^= 1, panel_sent = false;
+    x0 = panel_old[panel_cur].x0; y0 = panel_old[panel_cur].y0; x1 = panel_old[panel_cur].x1; y1 = panel_old[panel_cur].y1;
+    panel_old[panel_cur].x0 = panel_old[panel_cur].y0 = 512;
+    panel_old[panel_cur].x1 = panel_old[panel_cur].y1 = 0;
+    u16* base = panel_tex[panel_cur].data;
     for (int y = y0; y < y1; y++) {
         const u16* row = src + y * 320;
         const u8* m = morton[y & 7];
@@ -1281,8 +1462,11 @@ static void UseShapes(Vtx* v) {
 // is drawn there: the chip is given a 512-line window on the big copy, moved to
 // where each batch is, and its viewport is the batch's own rectangle, so shapes
 // that reach far outside the picture are cut at the picture's edge.
+// Viewports also stay below 512 dots across and up: the chip's position field may
+// be a signed one of 10 bits, and emulators would not show that either.
+// down: lines from the top of the target to where the picture starts.
 #define WINDOW 512
-static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, bool windowed, int across, float eye) {
+static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, bool windowed, int down, float eye) {
     C3D_Tex* tex = (C3D_Tex*)-1;
     int blend = -1, ox0 = -1, ox1 = -1, or0 = -1, or1 = -1, base = windowed ? -1 : 0;
     for (u32 i = 0; i < n; i++) {
@@ -1290,7 +1474,7 @@ static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, 
         int x0 = b->x0 * sx, x1 = Min(b->x1, cols) * sx;
         int r0 = Max(b->y0 - top, 0) * sx, last = Min(b->y1 - top, lines) * sx;
         if (x0 >= x1 || r0 >= last) continue;
-        if (eye > 0 && b->blend == B_RAW && !b->tex) continue; // it would wipe what shows through at the edges
+        if (eye != 0 && b->blend == B_RAW && !b->tex) continue; // it would wipe what shows through at the edges
         if (b->tex != tex) SetTexture(tex = b->tex, b->tw, b->th);
         if (b->blend != blend) SetBlend(blend = b->blend);
         for (int r1; r0 < last; r0 = r1) {
@@ -1308,10 +1492,10 @@ static void DrawBatches(const Batch* list, u32 n, int top, int lines, int cols, 
             r1 = Min(last, base + WINDOW);
             if (x0 != ox0 || x1 != ox1 || r0 != or0 || r1 != or1) {
                 float w = x1 - x0, h = r1 - r0;
-                int y0 = WINDOW - (r1 - base);
+                int y0 = WINDOW - (r1 - base) - down;
                 float unit = 2.0f * sx / (w * SUB);
-                C3D_SetViewport(across + x0, y0, x1 - x0, r1 - r0);
-                C3D_SetScissor(GPU_SCISSOR_NORMAL, across + x0, y0, across + x1, y0 + r1 - r0);
+                C3D_SetViewport(x0, y0, x1 - x0, r1 - r0);
+                C3D_SetScissor(GPU_SCISSOR_NORMAL, x0, y0, x1, y0 + r1 - r0);
                 C3D_FVUnifSet(GPU_VERTEX_SHADER, u_rowx, unit, 0, unit * eye, -1 - 2 * x0 / w - 128 * unit * eye);
                 C3D_FVUnifSet(GPU_VERTEX_SHADER, u_rowy, 0, -2.0f * sx / (h * SUB), 0, 1 + 2 * (top * sx + r0) / h);
                 ox0 = x0; ox1 = x1; or0 = r0; or1 = r1;
@@ -1422,6 +1606,7 @@ void Gpu3ds_Submit(bool present) {
     const char* was = g_where;
     g_where = present ? "handing over a picture" : "handing over drawing";
     ChipIdle();
+    if (bottom) MakeFast();
     C3D_FrameBegin(0); // waits until the last list is done
     g_where = "writing the chip's list";
     Begun();
@@ -1440,7 +1625,7 @@ void Gpu3ds_Submit(bool present) {
         for (int e = 0; e <= eyes; e++) {
             C3D_RenderTarget* t = e ? top_right_target : NULL;
             if (show && disp_rgb24) DrawTop(t, movie_stage ? &movie_stage->tex : NULL, 512, 256, pfirst);
-            else if (e && both) DrawTop(t, &eye_tex, 512, 512, pfirst);
+            else if ((e || rocking) && both) DrawTop(t, &eye_tex, 512, 512, pfirst);
             else DrawTop(t, show ? &vram_tex : NULL, TW, TH, pfirst);
         }
     }
@@ -1449,7 +1634,8 @@ void Gpu3ds_Submit(bool present) {
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
         SetSpace(320, 240, 0, true);
         SetBlend(B_RAW);
-        SetTexture(&panel_tex, 512, 256);
+        SetTexture(&panel_tex[panel_cur], 512, 256);
+        panel_sent = true;
         C3D_DrawArrays(GPU_TRIANGLES, bfirst, 6);
         if (bottom_mirror && show && !disp_rgb24) {
             SetTexture(&vram_tex, TW, TH);
@@ -1511,9 +1697,9 @@ void Gpu3ds_SubmitMid(int top) {
     UseShapes(mbuf[mid_buf]);
     last_list = (LastList){batch_lists[mid_buf], mbuf[mid_buf], mid_batches, MAX_VERTS, top, h, w, 512, sx};
     DrawBatches(batch_lists[mid_buf], mid_batches, top, h, w, false, 0, 0);
-    if (eyes) { // the same for the right eye, beside it
-        Quad(qbuf + 12, 512, top, 512 + w, top + h, 0, top, w, top + h, 128, 128, 128);
-        PictureQuad(qbuf + 18, x, y, dw, dh, 512, 0, w, h, true);
+    if (eyes) { // the same for the right eye, below it
+        Quad(qbuf + 12, 0, top + 256, w, top + 256 + h, 0, top, w, top + h, 128, 128, 128);
+        PictureQuad(qbuf + 18, x, y, dw, dh, 0, 256, w, h, true);
         UseShapes(qbuf);
         C3D_SetViewport(0, 0, 1024, 512);
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
@@ -1522,10 +1708,10 @@ void Gpu3ds_SubmitMid(int top) {
         SetTexture(&vram_tex, TW, TH);
         C3D_DrawArrays(GPU_TRIANGLES, 12, 6);
         UseShapes(mbuf[mid_buf]);
-        DrawBatches(batch_lists[mid_buf], mid_batches, top, h, w, false, 512, eye_strength);
+        DrawBatches(batch_lists[mid_buf], mid_batches, top, h, w, false, 256, eye_strength);
     }
     UseShapes(qbuf);
-    DrawTop(NULL, &mid_tex, 1024, 512, 6);
+    DrawTop(NULL, &mid_tex, 1024, 512, eyes && rocking ? 18 : 6);
     if (eyes) DrawTop(top_right_target, &mid_tex, 1024, 512, 18);
     C3D_FrameEnd(0);
     g_where = was;
@@ -1596,7 +1782,12 @@ void Gpu3ds_SetWide(bool on) {
 
 // ---------------------------------------------------------------- the 3D screen
 bool Gpu3ds_GetEyes(void) { return eyes; }
+void Gpu3ds_Rock(float side) {
+    rocking = eyes;
+    eye_strength = side > -0.01f && side < 0.01f ? 0.01f : side;
+}
 bool Gpu3ds_SetEyes(float strength) {
+    rocking = false;
     bool on = strength > 0 && eye_target;
     eye_strength = strength > 1 ? 1 : strength;
     if (!ready || on == eyes) return eyes;

@@ -169,6 +169,16 @@ void __wrap_abort(void) {
     exit(1);
 }
 
+bool Port_WholeDots(void) { // make this file to see the characters as the PlayStation drew them
+    static int found = -1;
+    if (found < 0) {
+        FILE *f = fopen(ROOT "/whole-dots.txt", "r");
+        found = f != NULL;
+        if (f) fclose(f);
+    }
+    return found;
+}
+
 static void AtExit(void) { Port_Finish(); }
 
 int main(void) {
@@ -176,6 +186,9 @@ int main(void) {
     mkdir(ROOT, 0777);
     mkdir(ROOT "/memory-cards", 0777);
     Port_LogStart(ROOT "/log.txt");
+    Port_RecoverFiles(ROOT);
+    Port_RecoverFiles(ROOT "/memory-cards/bu00");
+    Port_RecoverFiles(ROOT "/memory-cards/bu10");
     Port_Log(PORT_NAME);
     atexit(AtExit);
     Psyz_AdjustPathCB(CardPath);
@@ -190,6 +203,7 @@ int main(void) {
     Port_TouchStart();
     Port_LoadOptions();
     Port_ExtrasStart();
+    if (Port_WholeDots()) { Port_FineOff(true); Port_Log("characters on whole dots"); }
     Port_Log("game start");
     RunGame();
     Port_Log("the game loop ended");

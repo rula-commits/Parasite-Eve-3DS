@@ -1,4 +1,7 @@
 // Clocks, threads, sound output, buttons, log and bottom screen for PsyZ on the 3DS.
+#include <sys/stat.h>
+#include <errno.h>
+#include <dirent.h>
 #include <3ds.h>
 #include <sys/iosupport.h>
 #include <malloc.h>
@@ -155,6 +158,66 @@ static void LogV(const char* fmt, va_list ap) {
     LightLock_Unlock(&log_lock);
 }
 void Port_Log(const char* fmt, ...) { va_list ap; va_start(ap, fmt); LogV(fmt, ap); va_end(ap); }
+
+// ------------------------------------------------------------ replacing files
+// The console refuses to rename a file onto one that is there, and the C library
+// here does not make up for it. Every save, card and settings file is replaced by
+// a rename, so the old file steps aside first and comes back if that fails.
+int __real_rename(const char*, const char*);
+#define ASIDE ".old~"
+int __wrap_rename(const char* from, const char* to) {
+    struct stat a, b;
+    char aside[300];
+    if (stat(from, &a) || !S_ISREG(a.st_mode) || stat(to, &b) || !S_ISREG(b.st_mode) || !strcmp(from, to) ||
+        snprintf(aside, sizeof aside, "%s" ASIDE, to) >= (int)sizeof aside) return __real_rename(from, to);
+    remove(aside);
+    int r = __real_rename(to, aside);
+    if (!r && (r = __real_rename(from, to))) {
+        int why = errno;
+        __real_rename(aside, to);
+        errno = why;
+    }
+    if (r) Port_Log("cannot replace %s: error %08x", to, errno);
+    else remove(aside);
+    return r;
+}
+// After a crash or an empty battery in the middle of that: put old files back
+// where the new one is missing, and clear unfinished ones away.
+void Port_RecoverFiles(const char* folder) {
+    static char name[64][96];
+    int n = 0;
+    DIR* d = opendir(folder);
+    if (!d) return;
+    for (struct dirent* e; n < 64 && (e = readdir(d));) {
+        size_t len = strlen(e->d_name), end = sizeof ASIDE - 1;
+        bool old = len > end && !strcmp(e->d_name + len - end, ASIDE);
+        bool part = (!strncmp(e->d_name, "quicksave_", 10) && strstr(e->d_name, ".tmp.")) ||
+                    ((!strncmp(e->d_name, "pe_mods.ini.", 12) || !strncmp(e->d_name, ".pe-save-", 9)) && len > 4 && !strcmp(e->d_name + len - 4, ".tmp"));
+        if ((old || part) && len < sizeof name[0]) strcpy(name[n++], e->d_name);
+    }
+    closedir(d);
+    for (int i = 0; i < n; i++) {
+        char path[300], to[300];
+        struct stat s;
+        snprintf(path, sizeof path, "%s/%s", folder, name[i]);
+        size_t len = strlen(path) - (sizeof ASIDE - 1);
+        bool old = !strcmp(path + len, ASIDE);
+        snprintf(to, sizeof to, "%.*s", (int)len, path);
+        if (old && stat(to, &s)) Port_Log("%s was put back: %d", to, __real_rename(path, to));
+        else remove(path);
+    }
+}
+
+int Port_SameFile(const char* path, const void* bytes, unsigned size) {
+    unsigned at = 0;
+    char b[1024];
+    FILE* f = fopen(path, "rb");
+    for (size_t n; f && (n = fread(b, 1, sizeof b, f)) > 0; at += n)
+        if (at + n > size || memcmp(b, (const char*)bytes + at, n)) { at = ~0u; break; }
+    if (f) fclose(f);
+    if (at != size) Port_Log("%s reads back wrong", path);
+    return at == size;
+}
 
 void Port_LogStart(const char* path) {
     LightLock_Init(&log_lock);
@@ -389,6 +452,61 @@ void Port_Quit(void) { Port_Log("Quit button"); quit = true; }
 int Psyz_QuitRequested(void) { return 0; } // the game asks on its interrupt thread, too early to stop there
 void MyPadInit(int mode) { (void)mode; }
 
+__attribute__((weak)) bool Port_CameraOn(void) { return false; }
+__attribute__((weak)) bool Port_CameraBusy(void) { return false; }
+__attribute__((weak)) bool Port_CameraHold(void) { return false; }
+__attribute__((weak)) void Port_CameraTick(void) {}
+__attribute__((weak)) void Port_CameraOpen(void) {}
+__attribute__((weak)) void Port_CameraClose(void) {}
+__attribute__((weak)) void Port_CameraTurn(float a, float b) { (void)a; (void)b; }
+__attribute__((weak)) void Port_CameraMove(float a, float b) { (void)a; (void)b; }
+__attribute__((weak)) void Port_CameraZoomBy(float a) { (void)a; }
+__attribute__((weak)) void Port_CameraReset(void) {}
+__attribute__((weak)) void Port_CameraNext(void) {}
+__attribute__((weak)) void Port_CameraText(void) {}
+__attribute__((weak)) void Port_CameraStep(void) {}
+__attribute__((weak)) void Port_CameraPicture(void) {}
+static volatile bool pads_wait;
+void Port_ReleasePads(void) { pads_wait = true; }
+uint32_t port_test_keys; // tests: these buttons count as held
+static float Tilt(int v, int most) { // -1 to 1, with a dead middle, finer near it
+    float t = (abs(v) - 20) / (float)(most - 20);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return v < 0 ? -t * t : t * t;
+}
+// Once a refresh: the camera's own buttons, or the C-Stick that opens it.
+static void CameraKeys(void) {
+    static u32 was;
+    static int pushed, again;
+    static u64 last;
+    u32 keys = hidKeysHeld() | port_test_keys, down = keys & ~was;
+    u64 now = NowUs();
+    float t = (now - last) / 1e6f;
+    last = now;
+    was = keys;
+    if (t > 0.05f) t = 0.05f;
+    circlePosition c = {0, 0}, s = {0, 0};
+    hidCircleRead(&c);
+    irrstCstickRead(&s);
+    if (!Port_CameraOn()) {
+        pushed = touch_on && !Port_CameraBusy() && abs(s.dx) + abs(s.dy) > 60 ? pushed + 1 : 0;
+        if (pushed == 20) Port_CameraOpen(); // a third of a second, so that a touch does not do it
+        return;
+    }
+    int right = !!(keys & KEY_DRIGHT) - !!(keys & KEY_DLEFT), below = !!(keys & KEY_DDOWN) - !!(keys & KEY_DUP);
+    Port_CameraTurn(Tilt(c.dx, 150) * 130 * t, Tilt(c.dy, 150) * 90 * t);
+    Port_CameraMove((Tilt(s.dx, 140) + right) * 170 * t, (below - Tilt(s.dy, 140)) * 170 * t);
+    int in = !!(keys & (KEY_R | KEY_ZR)) - !!(keys & (KEY_L | KEY_ZL));
+    if (in) Port_CameraZoomBy(1 + in * 1.3f * t);
+    again = keys & KEY_A ? again + 1 : 0;
+    if (down & KEY_A || (again > 30 && again % 6 == 0)) Port_CameraStep();
+    if (down & KEY_X) Port_CameraText();
+    if (down & KEY_Y) Port_CameraPicture();
+    if (down & KEY_SELECT) Port_CameraNext();
+    if (down & KEY_START) Port_CameraReset();
+    if (down & KEY_B) Port_CameraClose();
+}
+
 void Psyz_PadsPoll(void) {
     static const struct { u32 key; u32 pad; } map[] = {
         {KEY_X, PADRup}, {KEY_B, PADRdown}, {KEY_Y, PADRleft}, {KEY_A, PADRright},
@@ -402,6 +520,8 @@ void Psyz_PadsPoll(void) {
         if (keys & map[i].key) pressed |= map[i].pad;
     circlePosition c = {0, 0};
     hidCircleRead(&c);
+    if (pads_wait && !Port_CameraOn() && !pressed && abs(c.dx) < 40 && abs(c.dy) < 40) pads_wait = false;
+    if (Port_CameraOn() || pads_wait) pressed = 0, c.dx = c.dy = 0;
     int lx = 128 + c.dx * 127 / 150, ly = 128 - c.dy * 127 / 150;
     lx = CLAMP(lx, 0, 255);
     ly = CLAMP(ly, 0, 255);
@@ -495,13 +615,14 @@ void Port_Hud(void) {
     if (lines % 5 == 0)
         Port_Log("pics %.1f waits %.1f | ms/pic: game %.1f chip %.1f submit %.1f textures %.1f | "
                  "sound %.2f ms/block late %.0f | prims %.0f groups %.0f verts %.0f cells %.0f readbacks %.0f | "
-                 "tex %d linear %lu KB | movie %.1f disc %.1f ms/pic | halfway %.1f sharp %d | uploads %.1f same %.1f lost %.0f list %.0f%%",
+                 "tex %d linear %lu KB | movie %.1f disc %.1f ms/pic | halfway %.1f sharp %d 3D %d | uploads %.1f same %.1f lost %.0f list %.0f%% | video memory %.0f%% of dots, %.1f copies/s",
                  D(shown) / sec, D(steps) / sec, D(busy_us) / 1000 / shown, D(gpu_us) / 1000 / shown,
                  D(submit_us) / 1000 / shown, D(decode_us) / 1000 / shown, D(audio_us) / 1000 / blocks,
                  D(audio_late), D(prims) / shown, D(batches) / shown, D(verts) / shown, D(cells) / shown,
                  D(readbacks), Gpu3ds_TexturesInUse(), (unsigned long)linearSpaceFree() / 1024,
-                 D(mdec_us) / 1000 / shown, D(disc_us) / 1000 / shown, D(mids) / sec, Gpu3ds_GetWide(),
-                 D(uploads) / shown, D(same_uploads) / shown, D(lost), s.list_peak * 100);
+                 D(mdec_us) / 1000 / shown, D(disc_us) / 1000 / shown, D(mids) / sec, Gpu3ds_GetWide(), Gpu3ds_GetEyes(),
+                 D(uploads) / shown, D(same_uploads) / shown, D(lost), s.list_peak * 100,
+                 D(drawn_dots) > 0 ? 100 * D(fast_dots) / D(drawn_dots) : 0, D(fast_copies) / sec);
 #undef D
     old = s;
 }
@@ -517,7 +638,7 @@ static void Show(void) {
     shown_at = vblanks;
 }
 void Port_FrameStart(void) { // called by the game's loop, after it has drawn a picture
-    if (video_up && Gpu3ds_GetSmooth() && Gpu3ds_Dirty()) Show();
+    if (video_up && Gpu3ds_GetSmooth() && Gpu3ds_Dirty() && !Port_CameraHold()) Show();
 }
 static bool use_slider = true, eyes_failed;
 void Port_TestSlider(bool on) { use_slider = on; }
@@ -561,6 +682,9 @@ static void ShowHalfway(void) {
 void Port_SetOptions(bool sharp, bool smooth) {
     if (!Gpu3ds_GetEyes()) Gpu3ds_SetWide(want_sharp = sharp); // 3D leaves it as the player had it
     want_smooth = Gpu3ds_SetSmooth(smooth);
+#ifdef SHOWCASE
+    return;
+#endif
     FILE* f = fopen(OPTIONS, "w");
     if (!f) return;
     fprintf(f, "sharp %d\nsmooth %d\n", want_sharp, want_smooth);
@@ -609,15 +733,18 @@ int Psyz_VideoVSync(int mode) {
         bool down = hidKeysHeld() & KEY_TOUCH;
         hidTouchRead(&t);
         Port_TouchFrame(down, t.px, t.py);
+        CameraKeys();
+        Port_CameraTick();
     }
     AfterStall();
     if (use_slider) Slider();
-    if (Gpu3ds_Dirty()) Show();
+    if (Port_CameraHold()) Gpu3ds_Submit(false); // drawn, but the screen keeps the last view
+    else if (Gpu3ds_Dirty()) Show();
     else if (speed == 1 && Gpu3ds_MidReady()) ShowHalfway();
     else if (Gpu3ds_BottomDirty()) Gpu3ds_Submit(true);
     if (!quit && !aptMainLoop()) { quit = true; Port_Log("closed from the HOME menu"); }
     if (quit) exit(0);
-    if (++speed_phase % speed) skipped++;
+    if (!Port_CameraOn() && ++speed_phase % speed) skipped++;
     else gspWaitForVBlank0();
     last_vsync = NowUs();
     Port_Hud();

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <libetc.h>
 #include "pe1/aya.h"
 #include "pe1/battle.h"
@@ -113,7 +114,7 @@ static void Window(int x, int y, int w, int h, bool lit) {
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++) {
             u16 c = Back(i, j);
-            if (lit) c = Mix(c, CURSOR, 0, 1);
+            if (lit) c = Mix(c, CURSOR, 1, 1);
             int top = j, left = i, low = h - 1 - j, right = w - 1 - i, near = MIN(MIN(top, left), MIN(low, right));
             if (near < 2) { // two lines of frame: lighter above and left, darker below and right
                 if (near == top) c = Mix(c, frame_colour[0], 0, 1);
@@ -161,24 +162,43 @@ static void Text(int x, int y, int scale, u16 c, const char *s) {
 static void TextMid(int x, int w, int y, int scale, u16 c, const char *s) { Text(x + (w - TextWidth(scale, s)) / 2, y, scale, c, s); }
 
 // ------------------------------------------------------------ buttons
-enum { A_NONE, A_PAD, A_SHARP, A_SMOOTH, A_OPTIONS, A_WHEEL_UP, A_WHEEL_DOWN, A_BACK, A_TITLE, A_QUIT, A_EXTRAS, A_EXTRA, A_SAVES, A_SAVE, A_LOAD };
+enum { A_NONE, A_PAD, A_SHARP, A_SMOOTH, A_OPTIONS, A_WHEEL_UP, A_WHEEL_DOWN, A_BACK, A_TITLE, A_QUIT, A_EXTRAS, A_EXTRA, A_SAVES, A_SAVE, A_LOAD,
+       A_NEARER, A_FARTHER, A_CAMERA, A_CAM_IN, A_CAM_OUT, A_CAM_NEXT, A_CAM_RESET, A_CAM_STEP, A_CAM_TEXT, A_CAM_PICTURE };
 typedef struct { short x, y, w, h; int action; u32 pad; const char *label, *note; } Button;
 
 static const Button field_buttons[] = {
-    {224, 70, 92, 46, A_PAD, PADRup, "Menu", "Items"},
-    {224, 120, 92, 46, A_PAD, PADRdown, "Act", "Use, talk"},
-    {224, 170, 92, 31, A_SAVES, 0, "Save, load", 0},
-    {224, 205, 92, 31, A_OPTIONS, 0, "Options", 0}, {0}};
+    {224, 69, 92, 44, A_PAD, PADRup, "Menu", "Items"},
+    {224, 116, 92, 44, A_PAD, PADRdown, "Act", "Use, talk"},
+    {224, 163, 92, 23, A_SAVES, 0, "Save, load", 0},
+    {224, 188, 92, 23, A_CAMERA, 0, "Camera", 0},
+    {224, 213, 92, 23, A_OPTIONS, 0, "Options", 0},
+    {144, 4, 38, 21, A_FARTHER, 0, "-", 0}, // the map's own
+    {182, 4, 38, 21, A_NEARER, 0, "+", 0}, {0}};
 static const Button fight_buttons[] = {
     {4, 90, 206, 70, A_PAD, PADRdown, "Attack", "Tap again to fire"},
     {4, 164, 206, 72, A_PAD, PADRup, "Commands", "Items, PE, escape"},
-    {214, 90, 102, 46, A_PAD, PADLright, "Target", "Next one"},
-    {214, 140, 102, 46, A_PAD, PADRright, "Cancel", 0},
-    {214, 190, 102, 46, A_OPTIONS, 0, "Options", 0}, {0}};
+    {214, 90, 102, 35, A_PAD, PADLright, "Target", "Next one"},
+    {214, 127, 102, 35, A_PAD, PADRright, "Cancel", 0},
+    {214, 164, 102, 35, A_CAMERA, 0, "Camera", 0},
+    {214, 201, 102, 35, A_OPTIONS, 0, "Options", 0}, {0}};
 static const Button menu_buttons[] = {
     {0, 224, 160, 16, A_BACK, 0, "Back", 0},
     {160, 224, 80, 16, A_WHEEL_UP, 0, "Up", 0},
     {240, 224, 80, 16, A_WHEEL_DOWN, 0, "Down", 0}, {0}};
+static const Button choice_buttons[] = { // a question in a conversation
+    {0, 224, 90, 16, A_BACK, 0, "Back", 0},
+    {90, 224, 90, 16, A_CAMERA, 0, "Camera", 0},
+    {180, 224, 70, 16, A_WHEEL_UP, 0, "Up", 0},
+    {250, 224, 70, 16, A_WHEEL_DOWN, 0, "Down", 0}, {0}};
+static const Button camera_buttons[] = {
+    {4, 128, 76, 36, A_CAM_OUT, 0, "Zoom out", "L"},
+    {83, 128, 76, 36, A_CAM_IN, 0, "Zoom in", "R"},
+    {162, 128, 76, 36, A_CAM_NEXT, 0, "Who", "SELECT"},
+    {241, 128, 75, 36, A_CAM_RESET, 0, "Reset", "START"},
+    {4, 167, 76, 36, A_CAM_STEP, 0, "Next frame", "A"},
+    {83, 167, 76, 36, A_CAM_TEXT, 0, "Text", 0},
+    {162, 167, 76, 36, A_CAM_PICTURE, 0, "Picture", "Y"},
+    {241, 167, 75, 36, A_CAMERA, 0, "Close", "B"}, {0}};
 static const Button title_buttons[] = { // the title screen
     {0, 224, 80, 16, A_BACK, 0, "Back", 0},
     {80, 224, 120, 16, A_SAVES, 0, "Load a slot", 0},
@@ -216,16 +236,17 @@ static void DrawButton(const Button *b) {
     if (b->action == A_SMOOTH) note = Gpu3ds_GetSmooth() ? "On" : "Off";
     bool on = b->action == A_SHARP || b->action == A_SMOOTH || b == sure;
     if (b->action == A_EXTRA) note = Port_ExtraValue((int)b->pad, &on);
+    if (b->action == A_CAM_TEXT) note = Port_CameraTextHidden() ? "Hidden, X" : "Shown, X", on = Port_CameraTextHidden();
     if (b == sure) note = b->action == A_SAVE || b->action == A_LOAD ? "Sure?" : "Tap again";
     Window(b->x, b->y, b->w, b->h, b == held);
     int scale = b->h >= (b->w < 100 ? 44 : 50) && TextWidth(2, b->label) <= b->w - 12 ? 2 : 1;
     int text = 12 * scale + (note ? 16 : 0), y = b->y + (b->h - text) / 2;
     TextMid(b->x, b->w, y, scale, INK, b->label);
-    if (note) TextMid(b->x, b->w, y + 12 * scale + 4, 1, on ? AMBER : DIM, note);
+    if (note) TextMid(b->x, b->w, y + 12 * scale + 4, 1, on ? AMBER : b == held ? INK : DIM, note);
 }
 
 // ------------------------------------------------------------ which screen
-enum { S_NONE, S_FIELD, S_FIGHT, S_MENU, S_OPTIONS, S_EXTRAS, S_SAVES };
+enum { S_NONE, S_FIELD, S_FIGHT, S_MENU, S_OPTIONS, S_EXTRAS, S_SAVES, S_CAMERA };
 static int screen;
 static bool options, extras, saves;
 static unsigned frame, choice_frame;
@@ -240,15 +261,17 @@ void __wrap_Mouse_NoteDialogueChoice(int left, int right, int y, int count) {
 bool Port_GameLoaded(void) { return g_AyaSaveState.max_hp && g_PlayerEntity && (u32)g_SceneDispatchCur != 0xA9400048u; } // not the title
 static int PickScreen(void) {
     bool loaded = Port_GameLoaded();
+    if (Port_CameraOn()) return S_CAMERA;
     if (saves) return S_SAVES;
     if (options) return extras ? S_EXTRAS : S_OPTIONS;
     if (!loaded || g_MenuWidgetCurrentNode || (choice_frame && frame - choice_frame <= 4)) return S_MENU;
     return g_GameStateFlags & 2 ? S_FIGHT : S_FIELD;
 }
 static const Button *Buttons(void) {
-    static const Button *const sets[] = {option_buttons, field_buttons, fight_buttons, menu_buttons, option_buttons, 0, save_buttons};
+    static const Button *const sets[] = {option_buttons, field_buttons, fight_buttons, menu_buttons, option_buttons, 0, save_buttons, camera_buttons};
     if (screen == S_EXTRAS) return ExtraButtons();
     if (screen == S_MENU && (u32)g_SceneDispatchCur == 0xA9400048u) return title_buttons;
+    if (screen == S_MENU && !g_MenuWidgetCurrentNode && Port_GameLoaded()) return choice_buttons;
     return sets[screen];
 }
 
@@ -257,13 +280,25 @@ static const Button *Buttons(void) {
 #define MY 24
 #define MW 208
 #define MH 208
-static u16 map[MH][MW];
-static u8 kind[MH][MW]; // 0 nothing, 1 floor, 2 its edge
+#define NEAREST 3
+static u16 map[MH][MW];                          // the part in the window
+static u8 kind[MH * NEAREST][MW * NEAREST];      // all of it, at this size: 0 nothing, 1 floor, 2 its edge
 static const void *map_db;
 static int map_check, map_turn = -1;
 static float map_scale;
 static int map_cx, map_cz;
 static int dot_x = -1, dot_y;
+static int near = 1;                             // how many times larger the maps are
+static bool panned;                              // the player moved the map: it stays there until Aya walks off
+static int look_x, look_y;                       // the place of the map in the middle of the window
+static int pan_from_x, pan_from_z;
+static bool map_moved;
+static void PanMap(int right, int down) {
+    look_x -= right;
+    look_y -= down;
+    if (g_PlayerEntity) { pan_from_x = g_PlayerEntity->pos_x >> 16; pan_from_z = g_PlayerEntity->pos_z >> 16; }
+    panned = map_moved = true;
+}
 
 static bool VertexXZ(unsigned index, int *x, int *z) {
     if (index > 0x7FFF) return false;
@@ -303,13 +338,13 @@ static void ToMap(int x, int z, int *mx, int *my) {
         int rx = map_turn == 0 ? 1 : map_turn == 2 ? -1 : 0, rz = map_turn == 1 ? -1 : map_turn == 3 ? 1 : 0;
         if (m->m[0][0] * rx + m->m[0][2] * rz < 0) u = -u;
     }
-    *mx = MW / 2 + (int)(u * map_scale);
-    *my = MH / 2 - (int)(v * map_scale);
+    *mx = MW * near / 2 + (int)(u * map_scale);
+    *my = MH * near / 2 - (int)(v * map_scale);
 }
 
 static void MapTriangle(int ax, int ay, int bx, int by, int cx, int cy) {
     int x0 = MIN(ax, MIN(bx, cx)), x1 = MAX(ax, MAX(bx, cx)), y0 = MIN(ay, MIN(by, cy)), y1 = MAX(ay, MAX(by, cy));
-    x0 = MAX(x0, 0); y0 = MAX(y0, 0); x1 = MIN(x1, MW - 1); y1 = MIN(y1, MH - 1);
+    x0 = MAX(x0, 0); y0 = MAX(y0, 0); x1 = MIN(x1, MW * near - 1); y1 = MIN(y1, MH * near - 1);
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
             int p = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
@@ -323,8 +358,6 @@ static bool BuildMap(void) {
     int n = g_CollisionDb ? g_CollisionDb->triangleCount : 0;
     int x0 = 32767, z0 = 32767, x1 = -32768, z1 = -32768;
     memset(kind, 0, sizeof kind);
-    for (int y = 0; y < MH; y++)
-        for (int x = 0; x < MW; x++) map[y][x] = Back(MX - 4 + x, MY - 4 + y);
     if (!n || !g_CollisionDb->vertices.pointer || !g_CollisionDb->triangles.pointer) return false;
     for (int i = 0; i < n; i++)
         for (int k = 0; k < 3; k++) {
@@ -335,7 +368,7 @@ static bool BuildMap(void) {
     if (x1 <= x0 || z1 <= z0) return false;
     map_cx = (x0 + x1) / 2;
     map_cz = (z0 + z1) / 2;
-    map_scale = (float)(MW - 16) / MAX(x1 - x0, z1 - z0);
+    map_scale = (float)(MW - 16) * near / MAX(x1 - x0, z1 - z0);
     for (int i = 0; i < n; i++) {
         int mx[3], my[3], ok = 1;
         for (int k = 0; k < 3; k++) {
@@ -345,13 +378,19 @@ static bool BuildMap(void) {
         }
         if (ok) MapTriangle(mx[0], my[0], mx[1], my[1], mx[2], my[2]);
     }
-    for (int y = 1; y < MH - 1; y++) // edge: floor that touches no floor
-        for (int x = 1; x < MW - 1; x++)
+    for (int y = 1; y < MH * near - 1; y++) // edge: floor that touches no floor
+        for (int x = 1; x < MW * near - 1; x++)
             if (kind[y][x] && (!kind[y][x - 1] || !kind[y][x + 1] || !kind[y - 1][x] || !kind[y + 1][x])) kind[y][x] = 2;
-    for (int y = 0; y < MH; y++)
-        for (int x = 0; x < MW; x++)
-            if (kind[y][x]) map[y][x] = kind[y][x] == 2 ? RGB(150, 190, 255) : Mix(map[y][x], CURSOR, 1, 1);
     return true;
+}
+static void MapWindow(void) { // the part around look_x, look_y
+    for (int y = 0; y < MH; y++)
+        for (int x = 0; x < MW; x++) {
+            int kx = x + look_x - MW / 2, ky = y + look_y - MH / 2;
+            u8 k = kx >= 0 && ky >= 0 && kx < MW * near && ky < MH * near ? kind[ky][kx] : 0;
+            u16 c = Back(MX - 4 + x, MY - 4 + y);
+            map[y][x] = !k ? c : k == 2 ? RGB(150, 190, 255) : Mix(c, CURSOR, 1, 1);
+        }
 }
 
 static void Restore(int x, int y, int w, int h) { // map picture under the player's mark
@@ -369,17 +408,23 @@ static bool AreaThere(void) {
 }
 static void DrawArea(bool fresh) {
     static uint32_t drawn;
-    int w, h;
+    int w, h, size = 2 * near;
     uint32_t version;
     const uint8_t *p = Port_AreaMap(&w, &h, &version);
-    if (!fresh && version == drawn) return;
+    if (!panned) { look_x = w * near; look_y = h * near; }
+    look_x = CLAMP(look_x, 0, w * size);
+    look_y = CLAMP(look_y, 0, h * size);
+    if (!fresh && !map_moved && version == drawn) return;
     drawn = version;
+    map_moved = false;
     Inside(4, 4, MX, MY, MW, MH);
-    int ox = MX + (MW - w * 2) / 2, oy = MY + (MH - h * 2) / 2;
+    int ox = MX + MW / 2 - look_x, oy = MY + MH / 2 - look_y;
     for (int y = 1; y < h - 1; y++)
         for (int x = 1; x < w - 1; x++) {
             const uint8_t *c = p + (y * w + x) * 4;
-            if (c[0] != 0x14 || c[1] != 0x1c || c[2] != 0x26) Fill(ox + x * 2, oy + y * 2, 2, 2, RGB(c[0], c[1], c[2]));
+            if (c[0] == 0x14 && c[1] == 0x1c && c[2] == 0x26) continue;
+            int x0 = MAX(ox + x * size, MX), y0 = MAX(oy + y * size, MY), x1 = MIN(ox + (x + 1) * size, MX + MW), y1 = MIN(oy + (y + 1) * size, MY + MH);
+            if (x0 < x1 && y0 < y1) Fill(x0, y0, x1 - x0, y1 - y0, RGB(c[0], c[1], c[2]));
         }
 }
 
@@ -389,27 +434,45 @@ static void DrawMap(bool fresh) {
     int check = g_CollisionDb ? g_CollisionDb->triangleCount * 31 + (int)g_CollisionDb->triangles.word +
                                     (int)g_CollisionDb->vertices.word * 7 : 0;
     static bool have;
-    if (map_db != g_CollisionDb || check != map_check || turn != map_turn) {
+    static int built, shown_x, shown_y;
+    if (map_db != g_CollisionDb || check != map_check || turn != map_turn || near != built) {
+        if (check != map_check || turn != map_turn) panned = false;
         map_db = g_CollisionDb;
         map_check = check;
         map_turn = turn;
+        built = near;
         have = BuildMap();
         fresh = true;
     }
-    if (fresh) {
+    int x = 0, y = 0, ax = g_PlayerEntity->pos_x >> 16, az = g_PlayerEntity->pos_z >> 16;
+    if (have) ToMap(ax, az, &x, &y);
+    if (abs(ax - pan_from_x) + abs(az - pan_from_z) > 200) panned = false;
+    if (!panned) { // all of it, or the part around Aya
+        look_x = CLAMP(x, MW / 2, MW * near - MW / 2);
+        look_y = CLAMP(y, MH / 2, MH * near - MH / 2);
+    }
+    look_x = CLAMP(look_x, 0, MW * near);
+    look_y = CLAMP(look_y, 0, MH * near);
+    map_moved = false;
+    if (fresh || look_x != shown_x || look_y != shown_y) {
+        shown_x = look_x;
+        shown_y = look_y;
+        MapWindow();
         Restore(0, 0, MW, MH);
         if (!have) TextMid(MX, MW, MY + MH / 2 - 4, 1, DIM, "No map here");
         dot_x = -1;
     }
     if (!have) return;
-    int x, y;
-    ToMap(g_PlayerEntity->pos_x >> 16, g_PlayerEntity->pos_z >> 16, &x, &y);
-    x = CLAMP(x, 3, MW - 4);
-    y = CLAMP(y, 3, MH - 4);
+    x += MW / 2 - look_x;
+    y += MH / 2 - look_y;
+    if (panned) { if (x < 3 || y < 3 || x > MW - 4 || y > MH - 4) x = y = -1; } // out of the window
+    else x = CLAMP(x, 3, MW - 4), y = CLAMP(y, 3, MH - 4);
     if (x == dot_x && y == dot_y) return;
     if (dot_x >= 0) Restore(dot_x - 3, dot_y - 3, 7, 7);
-    Fill(MX + x - 3, MY + y - 3, 7, 7, BG);
-    Fill(MX + x - 2, MY + y - 2, 5, 5, AMBER);
+    if (x >= 0) {
+        Fill(MX + x - 3, MY + y - 3, 7, 7, BG);
+        Fill(MX + x - 2, MY + y - 2, 5, 5, AMBER);
+    }
     dot_x = x;
     dot_y = y;
 }
@@ -435,8 +498,7 @@ static void DrawField(bool fresh) {
         Fill(0, 0, W, H, BG);
         Window(4, 4, 216, 232, false);
         bool there = AreaThere();
-        Text(12, 9, 1, INK, there && !room_view ? "Area map" : "Room map");
-        if (there) Text(212 - TextWidth(1, "Tap to switch"), 9, 1, DIM, "Tap to switch");
+        Text(12, 9, 1, INK, there ? room_view ? "Room, tap: area" : "Area, tap: room" : "Room map");
         Window(224, 4, 92, 62, false);
         hp = -1;
     }
@@ -511,6 +573,31 @@ static void DrawExtras(bool fresh) {
     Text(12, 219, 1, DIM, "it is the original game.");
 }
 
+#define TURN_W 154 // of the two pads: turn on the left, move on the right
+static void DrawCamera(bool fresh) {
+    static int zoom;
+    int now = (int)(Port_CameraZoom() * 10 + 0.5f);
+    if (fresh) {
+        Fill(0, 0, W, H, BG);
+        Window(4, 4, TURN_W, 121, false);
+        TextMid(4, TURN_W, 44, 1, INK, "Slide here to turn");
+        TextMid(4, TURN_W, 62, 1, DIM, "Circle Pad");
+        Window(162, 4, TURN_W, 121, false);
+        TextMid(162, TURN_W, 44, 1, INK, "Slide here to move");
+        TextMid(162, TURN_W, 62, 1, DIM, "C-Stick or D-Pad");
+        Window(4, 206, 312, 30, false);
+        TextMid(4, 312, 215, 1, DIM, "Frozen. The room is a painting: it cannot turn.");
+        zoom = -1;
+    }
+    if (now != zoom) {
+        char t[16];
+        zoom = now;
+        snprintf(t, sizeof t, "%d.%dx", now / 10, now % 10);
+        Inside(162, 4, 170, 100, 138, 16);
+        TextMid(162, TURN_W, 102, 1, now > 10 ? AMBER : DIM, t);
+    }
+}
+
 static void OpenSaves(void) {
     Button *b = save_buttons;
     bool playing = Port_GameLoaded();
@@ -538,18 +625,52 @@ static void DrawSaves(bool fresh) {
 }
 
 // A line at the foot of the screen for a few seconds.
-static char message[64];
+static char message[120];
 static unsigned message_until;
 void Port_TouchMessage(const char *text) {
     snprintf(message, sizeof message, "%s", text);
     message_until = 0;
 }
 
+// It has a window of its own, over nothing that can be tapped.
+static void DrawMessage(void) {
+    static const struct { short x, w, foot; } room[] = {[S_FIELD] = {4, 216, 236}, [S_FIGHT] = {4, 312, 86}, [S_MENU] = {0, 320, 240}, [S_OPTIONS] = {4, 312, 196},
+                                                        [S_EXTRAS] = {4, 216, 236}, [S_SAVES] = {4, 216, 236}, [S_CAMERA] = {4, 312, 236}};
+    if (!message_until) message_until = frame + 300;
+    int x = room[screen].x, w = room[screen].w, foot = room[screen].foot, cut[5] = {0}, n = 1;
+    char line[120];
+    for (int i = 1, space = 0; message[i - 1] && n < 4; i++) { // broken at the last space that fits
+        snprintf(line, sizeof line, "%.*s", i - cut[n - 1], message + cut[n - 1]);
+        if (TextWidth(1, line) > w - 16 && space > cut[n - 1]) cut[n++] = space;
+        if (message[i] == ' ') space = i + 1;
+        cut[n] = i;
+    }
+    int h = n * 14 + 14;
+    if (h < 30) h = 30;
+    if (screen == S_MENU) h = n * 14 + 4;
+    static int tall, tall_screen;
+    if (screen == tall_screen && h < tall) { tall = 0; screen = S_NONE; return; } // clears what the last one covered
+    tall = h;
+    tall_screen = screen;
+    Window(x, foot - h, w, h, false);
+    for (int i = 0; i < n; i++) {
+        snprintf(line, sizeof line, "%.*s", cut[i + 1] - cut[i], message + cut[i]);
+        TextMid(x, w, foot - h + (h - n * 14) / 2 + 1 + i * 14, 1, AMBER, line);
+    }
+    if ((int)(frame - message_until) >= 0) { *message = 0; tall = 0; screen = S_NONE; } // draws everything again
+}
+
 // ------------------------------------------------------------ once per screen refresh
 static u32 pad_now;
 static unsigned pad_until;
 
+static void Press(const Button *b, int x, int y);
+#ifdef SHOWCASE
+#include "showcase_3ds.inc"
+u32 Port_TouchPad(void) { return pad_now | demo_pad; }
+#else
 u32 Port_TouchPad(void) { return pad_now; }
+#endif
 
 static void Press(const Button *b, int x, int y) {
     bool ask = b->action == A_TITLE || b->action == A_QUIT || (b->action == A_SAVE && slot_used[b->pad]) || (b->action == A_LOAD && Port_GameLoaded());
@@ -571,17 +692,46 @@ static void Press(const Button *b, int x, int y) {
     case A_LOAD: saves = false; Port_QuickLoad((int)b->pad); break;
     case A_QUIT: Port_Quit(); break;
     case A_TITLE: options = false; pad_now = b->pad; pad_until = frame + 10; Port_Log("Title screen button"); break;
+    case A_NEARER: case A_FARTHER: {
+        int old = near;
+        near = CLAMP(near + (b->action == A_NEARER ? 1 : -1), 1, NEAREST);
+        look_x = look_x * near / old; // the middle stays where it is
+        look_y = look_y * near / old;
+        if (near == 1) panned = false;
+        map_moved = true;
+        break;
+    }
+    case A_CAMERA: if (Port_CameraBusy()) Port_CameraClose(); else Port_CameraOpen(); break;
+    case A_CAM_NEXT: Port_CameraNext(); break;
+    case A_CAM_RESET: Port_CameraReset(); break;
+    case A_CAM_STEP: Port_CameraStep(); break;
+    case A_CAM_TEXT: Port_CameraText(); break;
+    case A_CAM_PICTURE: Port_CameraPicture(); break;
     case A_BACK: Mouse_TestEvent(x, y, MOUSE_RIGHT); break;
     case A_WHEEL_UP: Mouse_TestEvent(x, y, MOUSE_WHEEL_UP); break;
     case A_WHEEL_DOWN: Mouse_TestEvent(x, y, MOUSE_WHEEL_DOWN); break;
     }
 }
 
+#ifdef TOUCH_TEST
+void (*test_tick)(void); // once a refresh
+int test_touch, test_x, test_y; // 1: down, -1: up, 0: the real one
+const u16 *TestPanel(void) { return &px[0][0]; }
+#endif
 void Port_TouchFrame(bool down, int x, int y) {
     static bool was;
     static int lx, ly;
     static const Button *drawn_held;
+    static int drag, drag_x, drag_y; // 1: the map, 2: turning, 3: moving
+    static bool dragged;
     frame++;
+#ifdef TOUCH_TEST
+    if (test_tick) test_tick();
+    if (test_touch) { down = test_touch > 0; x = test_x; y = test_y; }
+#endif
+#ifdef SHOWCASE
+    DemoFrame(&down, &x, &y);
+#endif
     int next = PickScreen();
     bool fresh = next != screen, themed = false;
     if ((!have_tile || !have_font) && next != S_MENU && frame % 32 == 0) {
@@ -607,13 +757,36 @@ void Port_TouchFrame(bool down, int x, int y) {
     for (const Button *b = Buttons(); down && b->w; b++)
         if (x >= b->x && x < b->x + b->w && y >= b->y && y < b->y + b->h) hit = b;
     if (down && !was) {
-        if (screen == S_FIELD && !hit && x < 220 && AreaThere()) room_view = !room_view;
+        if (hit) drag = 0;
+        else if (screen == S_FIELD && x < 220) drag = 1;
+        else if (screen == S_CAMERA && y < 125) drag = x < 160 ? 2 : 3;
+        else drag = 0;
+        drag_x = x; drag_y = y;
+        dragged = false;
         if (hit) Press(held = hit, x, y);
         else if (screen == S_MENU && y < 224) Mouse_TestEvent(x, y, MOUSE_LEFT);
     } else if (down && screen == S_MENU && !held && y < 224 && (x != lx || y != ly)) {
         Mouse_TestEvent(x, y, MOUSE_MOVE);
     }
-    if (!down) held = NULL;
+    if (down && was && drag && (dragged || abs(x - drag_x) > 3 || abs(y - drag_y) > 3)) {
+        int right = x - drag_x, below = y - drag_y;
+        dragged = true;
+        drag_x = x; drag_y = y;
+        if (right || below) {
+            if (drag == 1 && screen == S_FIELD) PanMap(right, below);
+            else if (drag == 2) Port_CameraTurn(right * -0.8f, below * 0.6f);
+            else if (drag == 3) Port_CameraMove(-right, -below); // the picture goes with the finger
+        }
+    }
+    if (!down && was && drag == 1 && !dragged && screen == S_FIELD) { // a tap: back to Aya, or the other map
+        if (panned) panned = false, map_moved = true;
+        else if (AreaThere()) room_view = !room_view;
+    }
+    if (down && held && screen == S_CAMERA) {
+        if (held->action == A_CAM_IN) Port_CameraZoomBy(1.02f);
+        if (held->action == A_CAM_OUT) Port_CameraZoomBy(1 / 1.02f);
+    }
+    if (!down) held = NULL, drag = 0;
     if (pad_now && !(held && held->action == A_PAD) && (int)(frame - pad_until) >= 0) pad_now = 0;
     was = down;
     lx = x;
@@ -625,6 +798,7 @@ void Port_TouchFrame(bool down, int x, int y) {
     if (AreaThere() != there || area != (AreaThere() && !room_view)) {
         there = AreaThere();
         area = there && !room_view;
+        panned = false;
         fresh = true;
     }
     if (screen == S_FIELD) DrawField(fresh);
@@ -632,9 +806,15 @@ void Port_TouchFrame(bool down, int x, int y) {
     else if (screen == S_OPTIONS) DrawOptions(fresh);
     else if (screen == S_EXTRAS) DrawExtras(fresh);
     else if (screen == S_SAVES) DrawSaves(fresh);
+    else if (screen == S_CAMERA) DrawCamera(fresh);
     else if (fresh) Fill(0, 0, W, H, BG);
     if (sure && (int)(frame - sure_until) >= 0) sure = NULL;
     static const Button *drawn_sure;
+    static bool drawn_hidden;
+    if (drawn_hidden != Port_CameraTextHidden()) {
+        drawn_hidden = !drawn_hidden;
+        for (const Button *b = camera_buttons; screen == S_CAMERA && b->w; b++) if (b->action == A_CAM_TEXT) DrawButton(b);
+    }
     if (fresh || held != drawn_held || sure != drawn_sure)
         for (const Button *b = Buttons(); b->w; b++)
             if (fresh || b == held || b == drawn_held || b == sure || b == drawn_sure) DrawButton(b);
@@ -643,12 +823,13 @@ void Port_TouchFrame(bool down, int x, int y) {
         for (const Button *b = Buttons(); b->w; b++) if (b->action == A_EXTRA) DrawButton(b);
     drawn_sure = sure;
     drawn_held = held;
-    if (*message) {
-        if (!message_until) message_until = frame + 300;
-        Fill(0, 222, W, 18, BG);
-        TextMid(0, W, 225, 1, AMBER, message);
-        if ((int)(frame - message_until) >= 0) { *message = 0; screen = S_NONE; } // draws everything again
-    }
+    if (*message) DrawMessage();
+#ifdef SHOWCASE
+    RingOn();
+#endif
     if (dx1 > dx0) Gpu3ds_Panel(&px[0][0], dx0, dy0, dx1, dy1);
+#ifdef SHOWCASE
+    RingOff();
+#endif
     dx0 = W; dy0 = H; dx1 = dy1 = 0;
 }

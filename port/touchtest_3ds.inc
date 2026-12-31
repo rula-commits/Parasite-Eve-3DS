@@ -2,6 +2,7 @@
 #include <unistd.h>
 // Made-up room, fight and menu, to try the touch screen without game data.
 #include "pe1/collision_database.h"
+#include "pe1/field_collision.h"
 #include "pe1/field_actor.h"
 #include "pe1/battle.h"
 #include "pe1/menu_widget.h"
@@ -343,6 +344,33 @@ static void ExtrasTest(void) {
         Frames(2);
         Check("slot 3 is saved", Port_SlotInfo(2, info));
         Port_Log("extras test: %s, %s", info[0], info[1]);
+        // Again in the same slot: the console refuses to rename onto a file that is there.
+        g_AyaSaveState.current_hp--;
+        Port_QuickSave(2);
+        Frames(2);
+        char was[40];
+        snprintf(was, sizeof was, "%s", info[1]);
+        Check("slot 3 is saved over", Port_SlotInfo(2, info) && strcmp(was, info[1]));
+        Port_Log("extras test: %s, before %s", info[1], was);
+        { // a replacement that was cut short: the old file comes back
+            rename("sdmc:/parasite-eve/quicksave_2.pec", "sdmc:/parasite-eve/quicksave_2.pec.old~");
+            FILE *part = fopen("sdmc:/parasite-eve/quicksave_2.pec.tmp.1", "w");
+            if (part) fclose(part);
+            Port_RecoverFiles("sdmc:/parasite-eve");
+            Check("a cut-short save is put back", Port_SlotInfo(2, info) && access("sdmc:/parasite-eve/quicksave_2.pec.old~", F_OK) &&
+                                                 access("sdmc:/parasite-eve/quicksave_2.pec.tmp.1", F_OK));
+        }
+        for (int i = 0; i < 2; i++) { // the settings file, twice
+            Port_ExtraStep(0);
+            Port_ExtrasSave();
+            char line[200];
+            bool kept = false, on;
+            Port_ExtraValue(0, &on);
+            FILE *ini = fopen("sdmc:/parasite-eve/pe_mods.ini", "r");
+            while (ini && fgets(line, sizeof line, ini)) if (strstr(line, "Always run=")) kept = atoi(strchr(line, '=') + 1) == on;
+            if (ini) fclose(ini);
+            Check("settings are kept", kept);
+        }
         int hp = g_AyaSaveState.current_hp;
         g_AyaSaveState.current_hp = 3;
         memset(g_AyaInventoryItems, 0, 40);
@@ -355,6 +383,62 @@ static void ExtrasTest(void) {
         g_SceneDispatchToken = g_SceneDispatchCur;
         g_GameState.flags = 0;
         g_GameStateFlags &= ~0x2000u; // the game's next room does this
+        // Her place in the room: saved here, loaded at the door.
+        static struct { s16 height; u16 count, list[4]; } floor = {0, 4, {0, 1, 2, 3}};
+        static CollisionRegionEntry region;
+        CollisionRegionTable regions = g_RegionHeightTable;
+        region.word = (uintptr_t)&floor;
+        g_RegionHeightTable.address = (uintptr_t)&region;
+        g_CollisionDb->regionCount = 1;
+        FieldActor *aya = g_PlayerEntity;
+        const int door = -(800 << 16), deep = 600 << 16;
+        g_GameStateFlagsWord = 0;
+        g_GameStateFlags = 0;
+        for (int round = 0; round < 2; round++) {
+            aya->pos_x = round ? 100 << 16 : deep; aya->pos_z = round ? -(300 << 16) : 400 << 16; aya->rot_y = 0x400 + round;
+            Port_QuickSave(2);
+            Frames(2);
+            int x = aya->pos_x;
+            Port_QuickLoad(2);
+            Frames(2);
+            g_GameStateFlags &= ~0x2000u;
+            g_GameState.flags = 0;
+            aya->pos_x = door; aya->pos_z = -(200 << 16); aya->rot_y = 0;
+            PE_HOOK(PE_HOOK_SCENE_START, NULL);
+            Frames(5);
+            Check(round ? "her newer place is back" : "her place is back", aya->pos_x == x && aya->rot_y == 0x400 + round);
+            Frames(160);
+        }
+        // From the title a room fades in, and its script can place her late, more than once.
+        aya->pos_x = deep; aya->pos_z = 400 << 16; aya->rot_y = 0x700;
+        Port_QuickSave(2);
+        Frames(2);
+        Port_QuickLoad(2);
+        Frames(2);
+        g_GameStateFlags &= ~0x2000u;
+        g_GameState.flags = 0;
+        aya->pos_x = door; aya->pos_z = -(200 << 16);
+        PE_HOOK(PE_HOOK_SCENE_START, NULL);
+        Frames(40);
+        aya->pos_x = door; aya->pos_z = -(200 << 16);
+        Frames(40);
+        Check("a late script does not win", aya->pos_x == deep);
+        for (int i = 0; i < 100; i++) { aya->pos_x -= 14 << 16; Frames(1); } // she walks back herself
+        Check("walking to the door is left alone", aya->pos_x == door);
+        aya->pos_z = 0;
+        aya->pos_x = 2000 << 16; // nowhere she could stand
+        Port_QuickSave(2);
+        Frames(2);
+        Port_QuickLoad(2);
+        Frames(2);
+        g_GameStateFlags &= ~0x2000u;
+        g_GameState.flags = 0;
+        aya->pos_x = door;
+        PE_HOOK(PE_HOOK_SCENE_START, NULL);
+        Frames(5);
+        Check("a place off the floor is refused", aya->pos_x == door);
+        g_RegionHeightTable = regions;
+        g_CollisionDb->regionCount = 0;
     }
 
     // Speed of scenes, and what the hooks cost.
@@ -409,7 +493,14 @@ static void EyesTest(void) {
     g_OtBufferTable[0] = (void *)ot[0];
     g_OtBufferTable[1] = (void *)ot[1];
     Port_TestSlider(false);
+#ifdef SHOWCASE // plays the part of the game for the showcase script
+    int figure = 150, fight = 0, menu = 0, frames = 1 << 30;
+    u32 before = 0;
+    g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048;
+#else
+    int frames = 90;
     Port_Log("3D test: %s", Gpu3ds_SetEyes(1) ? "on" : "NOT on");
+#endif
     for (int i = 0; i < 2; i++) {
         SetDefDrawEnv(&draw[i], 0, i * 224, 320, 224);
         SetDefDispEnv(&disp[i], 0, (1 - i) * 224, 320, 224);
@@ -419,9 +510,30 @@ static void EyesTest(void) {
     for (int i = 0; i < 400; i++) Psyz_GpuRegisterInterpolationPair(shapes[0][i].w, shapes[1][i].w);
     int s = 0;
     u64 t0 = Port_Us();
-    for (int f = 0; f < 90; f++) {
+    for (int f = 0; f < frames; f++) {
+#ifdef SHOWCASE
+        const u32 room = 1 << 17 | 6 << 12 | 8 << 7, reset = 0x90F, pad = Port_TouchPad();
+        bool on, title = (u32)g_SceneDispatchCur == 0xA9400048u;
+        int loaded = 0;
+        if (title) PE_HOOK(PE_HOOK_TITLE_FRAME, &loaded);
+        else Frames(1);
+        if (title && loaded) { g_SceneDispatchCur = g_SceneDispatchToken = room; g_GameState.flags = 0; g_GameStateFlags = 0; }
+        if (!title && (pad & reset) == reset) { g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048; g_GameStateFlags = 0; }
+        if (!title && (pad & reset) != reset) {
+            if (pad & 0x2000) figure += 3;
+            if (pad & 0x8000) figure -= 3;
+            if (pad & 0x10 && !(before & 0x10) && !menu) menu = 150;
+            if (menu) { menu--; __wrap_Mouse_NoteDialogueChoice(0, 0, 0, 0); }
+            if (!strcmp(Port_ExtraValue(9, &on), "At every chance")) fight++;
+            g_GameStateFlags = fight > 200 && fight < 500 ? 2 : 0;
+        }
+        before = pad;
+#else
+        int figure = 150 + f % 10 * 4;
+#endif
         Port_FrameStart();
         ClearOTagR(ot[s], 4096);
+        for (int i = 0; i < 400; i++) Psyz_GpuEnsureInterpolationPair(shapes[0][i].w, shapes[1][i].w); // as the game does
         int n = 0;
 #define ADD(place, len, ...) do { Shape *q = &shapes[s][n++]; u32 w[] = {__VA_ARGS__}; memcpy(q->w, w, sizeof w); q->tag.length = len; \
             q->tag.address = ot[s][place].address; ot[s][place].address = (uintptr_t)q; } while (0)
@@ -429,7 +541,7 @@ static void EyesTest(void) {
             for (int x = 0; x < 20; x++) // the painted room, at the back of the list; a hole where the pillar's own layer is
                 if (!(x == 13 && y >= 4 && y < 9)) ADD(4000, 3, 0x60000000 | ((x ^ y) & 1 ? 0x506070 : 0x405060) + (y < 5 ? 0x200000 : 0), PLACE(x * 16, y * 16), PLACE(16, 16));
         for (int y = 4; y < 9; y++) ADD(700 / 4, 3, 0x6030A030, PLACE(13 * 16, y * 16), PLACE(16, 16)); // a pillar nearer than the figure
-        ADD(900 / 4, 5, 0x283030E0, PLACE(150 + f % 10 * 4, 70), PLACE(170 + f % 10 * 4, 70), PLACE(150 + f % 10 * 4, 140), PLACE(170 + f % 10 * 4, 140)); // the figure, walking
+        ADD(900 / 4, 5, 0x283030E0, PLACE(figure, 70), PLACE(figure + 20, 70), PLACE(figure, 140), PLACE(figure + 20, 140)); // the figure, walking
         ADD(4, 3, 0x60F0F000, PLACE(20, 200), PLACE(80, 8)); // a gauge
         ADD(3, 3, 0x62080808, PLACE(0, 0), PLACE(320, 224)); // a fade over everything
         Psyz_GpuPrepareInterpolatedPresent(-1);
@@ -456,7 +568,7 @@ static void EyesTest(void) {
              EdgeShift(left, right, 100, left[100 * 320 + 216]), EdgeShift(left, right, 204, left[204 * 320 + 50]), black);
     static u16 half_left[320 * 224], half_right[320 * 224];
     Gpu3ds_ReadMid(0, 0, 320, 224, half_left);
-    Gpu3ds_ReadMid(512, 0, 320, 224, half_right);
+    Gpu3ds_ReadMid(0, 256, 320, 224, half_right);
     Raw("sdmc:/parasite-eve/halfright.raw", half_right, 320 * 224);
     Port_Log("3D test: halfway, side of figure %d, gauge %d dots", EdgeShift(half_left, half_right, 100, left[100 * 320 + 190]),
              EdgeShift(half_left, half_right, 204, left[204 * 320 + 50]));
@@ -464,6 +576,329 @@ static void EyesTest(void) {
     Gpu3ds_SetEyes(0);
     Port_LoadOptions();
     Port_TestSlider(true);
+}
+
+
+// Camera mode on a made-up room, twice as wide as the screen, and a figure of two
+// blocks, by way of the game's own drawing. Pictures go to the folder "camera".
+#include <math.h>
+#include "pe1/render_object.h"
+#include "pe1/render_camera.h"
+#include "pe1/render_lighting.h"
+#include "pe1/render_prim.h"
+#include "pe1/render_shadow.h"
+#include "pe1/entity_frame_update.h"
+extern void (*test_tick)(void);
+extern int test_touch, test_x, test_y;
+extern uint32_t port_test_keys;
+const u16 *TestPanel(void);
+extern u32 g_EntityRenderScratch[9];
+extern u32 g_GlobalFrameCounter[1];
+void Draw_RenderFrame(void);
+#define CAM "sdmc:/parasite-eve/camera/"
+static int cam_question, man_x, steady_x;
+static int cam_t, cam_frames, cam_seen, cam_bad;
+static u16 cam_ref[320 * 224], cam_now[320 * 224];
+static void CamCheck(const char *what, int ok) { Port_Log("camera test: %-40s %s", what, ok ? "ok" : "FAILED"); cam_bad += !ok; }
+static void ShotTop(const char *name) {
+    static u16 px[640 * 448];
+    char path[80];
+    int s = Gpu3ds_GetWide() ? 2 : 1, y = g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y;
+    Gpu3ds_ReadSharp(0, y, 320, 224, px);
+    snprintf(path, sizeof path, CAM "%s.png", name);
+    Port_WritePng(path, px, 320 * s, 224 * s);
+}
+static void ShotPanel(const char *name) {
+    static u16 px[320 * 240];
+    char path[80];
+    const u16 *p = TestPanel();
+    for (int i = 0; i < 320 * 240; i++) px[i] = (u16)(p[i] >> 11 | (p[i] >> 6 & 31) << 5 | (p[i] & 31) << 10);
+    snprintf(path, sizeof path, CAM "%s.png", name);
+    Port_WritePng(path, px, 320, 240);
+}
+static void ReadNow(u16 *out) { Gpu3ds_Read(0, g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y, 320, 224, out); }
+static int Differ(const u16 *a, const u16 *b) { int n = 0; for (int i = 0; i < 320 * 224; i++) n += (a[i] ^ b[i]) & 0x7FFF ? 1 : 0; return n; }
+static void Tap(int x, int y) { test_touch = 1; test_x = x; test_y = y; }
+
+static u16 cam_clut[16];
+static void Colours(bool other) { // of the painting, as rooms with moving lights do
+    static u16 c[16];
+    for (int i = 0; i < 16; i++) c[i] = other && i ? cam_clut[i] ^ 0x7FFF : cam_clut[i];
+    LoadImage(&(RECT){704, 256, 16, 1}, (u_long *)c);
+}
+static void CamScript(void) {
+    int t = cam_t++;
+    static u32 seen;
+    if (test_touch == 1 && t % 10 == 8) test_touch = -1;
+    port_test_keys = 0;
+    switch (t) {
+    case 40: ReadNow(cam_ref); ShotTop("0-game"); ShotPanel("p-field"); break;
+    case 50: Tap(270, 200); break; // Camera
+    case 90: CamCheck("it opens from the touch screen", Port_CameraOn()); seen = cam_frames; ReadNow(cam_now); ShotTop("1-same"); ShotPanel("p-camera");
+        Port_Log("camera test: %d dots differ from the game's own picture", Differ(cam_ref, cam_now)); break;
+    case 120: CamCheck("the game stands still", cam_frames == (int)seen); Port_CameraTurn(50, 0); break;
+    case 130: ShotTop("2-turn50"); Port_CameraTurn(100, 0); break;
+    case 140: ShotTop("3-turn150"); Port_CameraReset(); Port_CameraTurn(0, 40); break;
+    case 150: ShotTop("4-up40"); Port_CameraReset(); Port_CameraTurn(0, -90); break;
+    case 160: ShotTop("5-low"); Port_CameraReset(); Port_CameraZoomBy(3); break;
+    case 170: ShotTop("6-zoom3"); Port_CameraTurn(-40, 10); break;
+    case 180: ShotTop("7-zoom3-turn"); Port_CameraReset(); Port_CameraMove(400, 0); break;
+    case 190: ShotTop("8-moved-right"); Port_CameraMove(-2000, 0); break;
+    case 200: ShotTop("9-moved-left"); Port_CameraReset(); break;
+    case 210: Port_CameraText(); break;
+    case 220: ShotTop("a-no-text"); ShotPanel("p-camera-hidden"); Port_CameraText(); break;
+    case 230: seen = cam_frames; port_test_keys = 1; break; // A
+    case 250: Port_Log("camera test: %d pictures for one step", cam_frames - (int)seen); CamCheck("one step is one picture", cam_frames - (int)seen == 1 && Port_CameraOn()); break;
+    case 260: port_test_keys = 1 << 11; break; // Y
+    case 300: { char p[80]; snprintf(p, sizeof p, "sdmc:/parasite-eve/pictures/picture-001.png"); CamCheck("a picture is saved", access(p, F_OK) == 0); ShotPanel("p-camera-message"); break; }
+    case 310: test_touch = 1; test_x = 40; test_y = 60; break; // slide to turn
+    case 312: case 313: case 314: case 315: test_x += 12; break;
+    case 330: ShotTop("b-slid"); Port_CameraReset(); Port_CameraTurn(30, 0); Port_LoadOptions(); break;
+    case 340: Port_TestSlider(false); Gpu3ds_SetEyes(1); break;
+    case 360: { static u16 e[320 * 224]; Gpu3ds_ReadEye(0, g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y, 320, 224, e); Port_WritePng(CAM "c-right-eye.png", e, 320, 224); ShotTop("c-left-eye"); Gpu3ds_SetEyes(0); Port_LoadOptions(); break; }
+    case 380: seen = cam_frames; port_test_keys = 2; break; // B
+    case 400: CamCheck("it closes and the game goes on", !Port_CameraOn() && cam_frames > (int)seen); ReadNow(cam_now); ShotTop("d-after");
+        Port_Log("camera test: %d dots differ after closing", Differ(cam_ref, cam_now)); break;
+    case 410: Tap(200, 14); break; // the map, nearer
+    case 420: Tap(200, 14); break;
+    case 440: ShotPanel("p-map-near"); test_touch = 1; test_x = 100; test_y = 100; break;
+    case 442: case 443: case 444: case 445: case 446: test_x += 10; test_y -= 6; break;
+    case 460: ShotPanel("p-map-panned"); Tap(100, 100); break; // back to Aya
+    case 480: ShotPanel("p-map-back"); Tap(100, 100); break; // the room instead
+    case 500: ShotPanel("p-room-near"); test_touch = 1; test_x = 100; test_y = 100; break;
+    case 502: case 503: case 504: case 505: case 506: test_x += 14; test_y += 8; break;
+    case 520: ShotPanel("p-room-panned"); man_x = 260; break; // she walks off: the map follows again
+    case 540: ShotPanel("p-room-walked"); Tap(160, 14); break;
+    case 550: Tap(160, 14); break;
+    case 560: ShotPanel("p-room"); Tap(270, 174); break; // Save, load
+    case 570: Tap(218, 22); break; // slot 1 is empty: saved at once
+    case 590: ShotPanel("p-saved"); Tap(270, 174); break;
+    case 600: ShotPanel("p-saves"); Tap(218, 22); break;
+    case 604: ShotPanel("p-saves-pushed"); break;
+    case 620: ShotPanel("p-saves-sure"); Tap(270, 220); break;
+    case 640: g_GameStateFlags |= 2; break;
+    case 960: ShotPanel("p-fight"); Tap(265, 180); break; // Camera, in a fight
+    case 990: CamCheck("it opens in a fight", Port_CameraOn()); Port_CameraTurn(60, 0); break;
+    case 1000: ShotTop("e-fight"); Port_CameraClose(); break;
+    case 1020: g_GameStateFlags &= ~2u; cam_question = 1; break;
+    case 1040: ShotPanel("p-question"); Tap(135, 232); break;
+    case 1070: CamCheck("it opens during a question", Port_CameraOn()); Port_CameraClose(); break;
+    case 1090: cam_question = 0; Port_TestSlider(false); Gpu3ds_SetEyes(1); break;
+    case 1130: ReadNow(cam_ref); Port_Log("colours: %lu copies so far", (unsigned long)g_port.fast_copies); Colours(true); break;
+    case 1150: ReadNow(cam_now); CamCheck("new colours show at once", Differ(cam_ref, cam_now) > 50000); Colours(false); break;
+    case 1156: ReadNow(cam_now); CamCheck("and the old ones again", Differ(cam_ref, cam_now) == 0); break;
+    case 1160: case 1164: case 1168: case 1172: case 1176: case 1180: case 1184: case 1188: Colours(t / 4 & 1); break;
+    case 1189: Colours(false); break;
+    case 1200: ReadNow(cam_now); CamCheck("also after many quick changes", Differ(cam_ref, cam_now) == 0); Port_Log("colours: %lu copies", (unsigned long)g_port.fast_copies); break;
+    case 1110: { static u16 e[320 * 224]; Gpu3ds_ReadEye(0, g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y, 320, 224, e); Port_WritePng(CAM "f-game-right-eye.png", e, 320, 224); Gpu3ds_SetEyes(0); Port_LoadOptions(); break; }
+    }
+    cam_seen = t;
+}
+// Moves the figure in steps of a fifth of a dot and looks how evenly its left edge follows.
+static float LeftEdge(void) {
+    static u16 px[640 * 448];
+    int y = g_RenderDrawEnvArray[g_ActiveDrawSlot ^ 1].clip.y, sum = 0, rows = 0, s = Gpu3ds_GetWide() ? 2 : 1;
+    Gpu3ds_ReadSharp(0, y, 320, 224, px);
+    for (int r = 80 * s; r < 150 * s; r++)
+        for (int x = 0; x < 320 * s; x++) {
+            int c = px[r * 320 * s + x];
+            if ((c >> 10 & 31) < 6 && (c >> 5 & 31) < 8 && (c & 31) > 7) { sum += x; rows++; break; } // the front of the body
+        }
+    return rows ? (float)sum / rows / s : -1;
+}
+static void SteadyScript(void) {
+    static float worst[2], last, first;
+    int t = cam_t++, round = t / 160, k = t % 160;
+    if (k == 0) { Port_FineOff(round == 0); steady_x = 0; }
+    if (k >= 20 && k < 140 && k % 4 == 0) {
+        float e = LeftEdge();
+        if (k == 20) first = last = e;
+        float jump = e - last;
+        if (k > 28 && jump > 0.1f && fabsf(jump - 0.72f) > worst[round]) worst[round] = fabsf(jump - 0.72f); // two units a step
+        last = e;
+        if (k < 60) Port_Log("steady test %d: %.2f", round, e);
+    }
+    if (k % 4 == 1) steady_x += 65536;
+    if (k == 159) Port_Log("steady test: %s, edge moved %.2f dots, most uneven step %.2f", round ? "fine" : "whole dots", last - first, worst[round]);
+    if (t == 319) {
+        CamCheck("characters move more evenly than before", worst[1] < worst[0] * 0.6f);
+        Port_FineOff(false);
+        steady_x = 0;
+        cam_t = 0;
+        test_tick = CamScript;
+    }
+}
+static void CameraTest(void) {
+    static FieldActor man;
+    static RenderShadowQuad shadow[2];
+    static u32 model[600], packets[4000];
+    static RenderNativeTag ot[2][4096];
+    enum { COLS = 40, ROWS = 14, TILES = COLS * ROWS };
+    static RenderTilePacket tiles[2 * TILES];
+    static RenderTexturePagePacket pages[2 * TILES];
+    static struct { GeomState g; GeomEntry e; CameraViewport v; u32 at[TILES]; } room;
+    static struct { RenderNativeTag tag; u32 w[6]; } glow[2], text[2];
+    static u16 page[64 * 256], clut[16], round[16 * 64];
+    mkdir(CAM, 0777);
+    remove("sdmc:/parasite-eve/pictures/picture-001.png");
+    // The painting: numbered-looking tiles, so that a mistake of one dot shows.
+    for (int i = 0; i < 16; i++) clut[i] = (u16)(i ? (i * 2) | (i + 8) << 5 | (31 - i) << 10 : 0);
+    for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) {
+        int c = 1 + (x / 16 + y / 16 * 3) % 7 * 2;
+        if (x % 16 == 0 || y % 16 == 0) c = 15;
+        else if ((x % 16 - 8) * (x % 16 - 8) + (y % 16 - 8) * (y % 16 - 8) < 4 + (x / 16) * 2) c = 1;
+        page[y * 64 + x / 4] |= c << (x & 3) * 4;
+    }
+    LoadImage(&(RECT){704, 0, 64, 256}, (u_long *)page);
+    LoadImage(&(RECT){704, 256, 16, 1}, (u_long *)clut);
+    memcpy(cam_clut, clut, sizeof clut);
+    // The shadow's own round spot: page 0xCB, corner 0,64, colours 0x7210.
+    memset(round, 0, sizeof round);
+    for (int i = 0; i < TILES; i++) {
+        int x = i % COLS, y = i / COLS;
+        room.at[i] = (u32)(x * 16) << 22 | (u32)(y * 16) << 12 | 0xF00;
+        for (int k = 0; k < 2; k++) {
+            RenderTilePacket *t = &tiles[k * TILES + i];
+            t->length = 7;
+            t->r = t->g = t->b = 0x80; t->code = 0x7C;
+            t->u = (x % 16) * 16; t->v = (y % 16) * 16; t->clut = 256 << 6 | 704 >> 4;
+            RenderTexturePagePacket *g = &pages[k * TILES + i];
+            ((RenderNativeTag *)g)->length = 1;
+            g->command = 0xE1000400 | 704 >> 6;
+        }
+    }
+    room.g.entry_count06 = 1;
+    room.g.entry_offset = (s32)((u8 *)&room.e - (u8 *)&room.g);
+    room.g.entry_offset_1C = (s32)((u8 *)&room.v - (u8 *)&room.g);
+    room.e.head.b.flags = 2;
+    room.e.prim_count = TILES;
+    room.e.u28.pos_ptr = (s32)((u8 *)room.at - (u8 *)&room.e);
+    room.e.u30.prim = tiles;
+    room.e.u34.pagePackets = pages;
+    room.v.width = COLS * 16; room.v.height = ROWS * 16;
+    room.v.minX = 160; room.v.maxX = COLS * 16 - 160; room.v.minY = room.v.maxY = 112;
+    g_GeomState = &room.g;
+    Render_InitViewState(g_EntityRenderScratch, g_EntityRenderScratch + 8);
+    GteMatrix *view = (GteMatrix *)g_EntityRenderScratch;
+    *view = (GteMatrix){0};
+    view->m[0][0] = 4096; view->m[1][1] = 3547; view->m[1][2] = -2048; view->m[2][1] = 2048; view->m[2][2] = 3547;
+    view->t[2] = 1400;
+    g_EntityRenderScratch[8] = 500;
+    SetGeomScreen(500);
+    GeomScrollCoordinates *g = &g_GeomScroll.state.position;
+    g->x = 260; g->y = 112; g->screenOffsetX = 160; g->screenOffsetY = 150;
+    g_GeomScroll.state.flags = 0;
+
+    // The figure: a body and, on it, a head, each a block with six sides of their own colour.
+    RenderObjectHeader *h = (RenderObjectHeader *)model;
+    h->part_count = 2; h->vertex_count = 48; h->packet24_count = 12; h->matrix_command_bytes = 4;
+    RenderObjectPart *part = (RenderObjectPart *)(h + 1);
+    part[0] = (RenderObjectPart){0, 24, 1}; part[1] = (RenderObjectPart){24, 24, 1}; part[1].translation_z = 0;
+    RenderVec3s *v = (RenderVec3s *)(part + 2);
+    u32 *colour = (u32 *)(v + 48);
+    RenderPrimitiveDescriptor *d = (RenderPrimitiveDescriptor *)(colour + 48);
+    static const u8 side[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 6, 2}, {1, 5, 3, 7}, {4, 5, 0, 1}, {2, 3, 6, 7}};
+    static const u32 paint[6] = {0x203040F0, 0x2040F040, 0x20F06040, 0x2040E0F0, 0x20F0F0F0, 0x20F040F0};
+    for (int b = 0; b < 2; b++)
+        for (int f = 0; f < 6; f++) {
+            for (int k = 0; k < 4; k++) {
+                int c = side[f][k], i = b * 24 + f * 4 + k, r = b ? 45 : 70;
+                v[i] = (RenderVec3s){(s16)(c & 1 ? r : -r), (s16)((b ? c & 2 ? -300 : -400 : c & 2 ? 0 : -290)), (s16)(c & 4 ? r / 2 : -r / 2 - (b && f == 0 ? 25 : 0)), (s16)(f * 30)};
+                colour[i] = paint[f] ^ (b ? 0x303030 : 0);
+                d[b * 6 + f].lookup_indices[k] = (u16)i;
+            }
+            d[b * 6 + f].kind = 0x14;
+        }
+    RenderVec3s *more = (RenderVec3s *)(d + 12);
+    memset(more, 0, 7 * sizeof *more);
+    s8 *command = (s8 *)(more + 7), *rest;
+    command[0] = -1; command[1] = 0; command[2] = -2; command[3] = 1;
+    RenderObjectEntity *o = &man.render_object;
+    g_ActiveDrawSlot = 0;
+    Render_SetupEntityPrims(o, h, (u8 *)packets, 0, 0, 0, 0, 0, &rest, 1);
+    h->shadow_radius = 130;
+    o->flags_9C = 1;
+    o->shade = 0x60; o->lightPositiveY = 0x40; o->lightNegativeY = 0x10;
+    man.shadow_quads = shadow; man.shadow_intensity = 0x80; man.shadow_matrix_index = 0;
+    man.move_speed = 4096;
+    man.model_state.model_header = h;
+    man.rot_y = 300;
+    g_FieldActorListHead = g_PlayerEntity = &man;
+    g_OtBufferTable[0] = (void *)ot[0]; g_OtBufferTable[1] = (void *)ot[1];
+    for (int i = 0; i < 2; i++) {
+        SetDefDrawEnv(&g_RenderDrawEnvArray[i], 0, i * 224, 320, 224);
+        SetDefDispEnv(&g_RenderDispEnvArray[i], 0, (1 - i) * 224, 320, 224);
+        g_RenderDispEnvArray[i].screen.y = 8; g_RenderDispEnvArray[i].screen.h = 224;
+        g_RenderDrawEnvArray[i].isbg = 1;
+        ClearOTagR(ot[i], 4096);
+    }
+    g_GlobalFrameCounter[0] = 0;
+    g_GameState.flags = 0; g_GameStateFlags = 0;
+    g_SceneDispatchCur = g_SceneDispatchToken = 1 << 17 | 6 << 12 | 8 << 7;
+    PE_HOOK(PE_HOOK_SCENE_START, NULL);
+    cam_t = cam_frames = 0;
+    test_tick = SteadyScript;
+#ifdef SHOWCASE // plays the part of the game for the showcase script
+    int fight = 0, menu = 0;
+    u32 before = 0;
+    test_tick = NULL;
+    Port_QuickSave(0);
+    PE_HOOK(PE_HOOK_FRAME, NULL);
+    PE_HOOK(PE_HOOK_FRAME_DRAWN, NULL);
+    g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048;
+#endif
+    while (cam_seen < 1210) {
+#ifdef SHOWCASE
+        const u32 room_id = 1 << 17 | 6 << 12 | 8 << 7, reset = 0x90F, pad = Port_TouchPad();
+        bool on, title = (u32)g_SceneDispatchCur == 0xA9400048u;
+        int loaded = 0;
+        if (title) PE_HOOK(PE_HOOK_TITLE_FRAME, &loaded);
+        if (title && loaded) { g_SceneDispatchCur = g_SceneDispatchToken = room_id; g_GameState.flags = 0; g_GameStateFlags = 0; g_GlobalFrameCounter[0] = 0; }
+        if (!title && (pad & reset) == reset) { g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048; g_GameStateFlags = 0; }
+        if (!title && (pad & reset) != reset) {
+            man_x += pad & 0x2000 ? 6 : pad & 0x8000 ? -6 : 0;
+            if (pad & 0x10 && !(before & 0x10) && !menu) menu = 150;
+            if (menu) { menu--; __wrap_Mouse_NoteDialogueChoice(0, 0, 0, 0); }
+            if (!strcmp(Port_ExtraValue(9, &on), "At every chance")) fight++;
+            g_GameStateFlags = fight > 200 && fight < 500 ? 2 : 0;
+        }
+        before = pad;
+        if (title) { ClearImage(&(RECT){0, 0, 320, 448}, 0, 0, 60); DrawSync(0); VSync(2); continue; }
+#endif
+        Port_FrameStart();
+        Field_HandleStateTransition();
+        PE_HOOK(PE_HOOK_FRAME, NULL);
+        int s = g_ActiveDrawSlot;
+        cam_frames++;
+        man.pos_x = (man_x << 16) + steady_x;
+        if (cam_question) __wrap_Mouse_NoteDialogueChoice(0, 0, 0, 0);
+        ClearOTagR(ot[s], 4096);
+        GteMatrix *m = (GteMatrix *)&o->model_matrix;
+        o->table_value2c = o->table_value30 = 0; o->table_value2e = man.rot_y;
+        RotMatrix((GteShortVector *)&o->table_value2c, m);
+        m->t[0] = man.pos_x >> 16; m->t[1] = man.pos_y >> 16; m->t[2] = man.pos_z >> 16;
+        Render_SetGteScreenOffset();
+        SetGeomScreen(g_EntityRenderScratch[8]);
+        Render_InitRoomPrimState(o);
+        Render_TransformVertices(o);
+        Render_TransformMorphVertices(o, g_EntityRenderScratch);
+        Render_DrawEntity(o, g_EntityRenderScratch);
+        Render_DrawActorShadow((RenderShadowActor *)&man);
+        Render_ResetGteScreenOffset();
+        // An effect 150 to her right, as far away as she is, and a line of text.
+        u32 w[6] = {0x2A40F0F0, PLACE(205, 60), PLACE(235, 60), PLACE(205, 90), PLACE(235, 90)};
+        memcpy(glow[s].w, w, sizeof w); glow[s].tag.length = 5;
+        glow[s].tag.address = ot[s][350].address; ot[s][350].address = (uintptr_t)&glow[s];
+        u32 q[3] = {0x60F0F0F0, PLACE(20, 200), PLACE(120, 10)};
+        memcpy(text[s].w, q, sizeof q); text[s].tag.length = 3;
+        text[s].tag.address = ot[s][1].address; ot[s][1].address = (uintptr_t)&text[s];
+        Render_BuildMeshList();
+        Draw_RenderFrame();
+        g_GlobalFrameCounter[0]++;
+    }
+    test_tick = NULL;
+    test_touch = 0;
+    Port_Log("camera test: %d failed", cam_bad);
 }
 
 static void TouchTest(void) {
@@ -504,7 +939,13 @@ static void TouchTest(void) {
     core.curHP = 11; core.maxHP = 45; core.currentPe = 30000; core.maxPe = 65536; core.atb = 0x1800;
     Port_LoadOptions();
     Port_ExtrasStart();
+    g_ActiveActor = &core;
     ExtrasTest();
+#ifdef SHOWCASE
+    MadeUpArt();
+    Draw_BlendColor(0x404040);
+#endif
+    if (access("sdmc:/parasite-eve/camera-test.txt", F_OK) == 0) { MadeUpArt(); Draw_BlendColor(0x404040); CameraTest(); return; }
     EyesTest();
     LoadScreen();
     Port_Log("scene moving");
@@ -515,6 +956,7 @@ static void TouchTest(void) {
     Steps(100, "field");
     MadeUpArt();
     Draw_BlendColor(0x404040);
+    pe_toast("Quick save failed: the previous checkpoint was kept"); // a long one, to look at
     Steps(420, "field with art");
     g_ActiveActor = &core;
     g_GameStateFlags |= 2;

@@ -20,6 +20,8 @@ typedef struct {
     uint32_t mids;         // halfway pictures shown
     uint32_t uploads, same_uploads, lost; // lost: could not be handed over
     uint32_t stalls;       // times the chip stopped answering
+    uint32_t fast_copies;
+    uint64_t drawn_dots, fast_dots; // dots of textures, and those that came from video memory
     float list_peak;       // fullest list so far, 1 = no room left
     uint32_t audio_blocks, audio_late;
 } PortStats;
@@ -43,6 +45,8 @@ bool Gpu3ds_MidReady(void);
 // The 3D screen: 0 is off, 1 is the slider at the top. Not together with the sharp mode.
 bool Gpu3ds_SetEyes(float strength);
 bool Gpu3ds_GetEyes(void);
+void Gpu3ds_Rock(float side); // -1 to 1: shows the view from the side on the flat screen, until SetEyes
+void Port_TestSlider(bool on);
 void Gpu3ds_ReadEye(int x, int y, int w, int h, uint16_t* out); // tests
 typedef struct {
     int layer;          // place in the game's sorted list, -1: not in it
@@ -67,7 +71,7 @@ const unsigned char* Port_Font(void); // 8x8, one bit a dot
 void Port_InfoLines(char lines[][44], int n);
 void Port_TouchFrame(bool down, int x, int y);
 uint32_t Port_TouchPad(void);
-#define PORT_NAME "Parasite Eve 3DS, test 12"
+#define PORT_NAME "Parasite Eve 3DS, test 18"
 void Port_CrashReport(const char* why, const uint32_t* registers);
 void Port_Quit(void);
 void Port_FinishOk(void); // leaving now is no accident
@@ -88,10 +92,41 @@ void Port_QuickSave(int slot);
 void Port_QuickLoad(int slot);
 const uint8_t* Port_AreaMap(int* w, int* h, uint32_t* version); // RGBA, or NULL where there is none
 void Port_TouchMessage(const char* text);
+
+// Camera mode (camera_3ds.c): the game stands still, the player looks around.
+void Port_CameraRegister(const char* id);
+void Port_CameraOpen(void);
+void Port_CameraClose(void);
+bool Port_CameraOn(void);
+bool Port_CameraBusy(void);  // also while it is about to start
+bool Port_CameraHold(void);  // the game draws a picture that is not to be shown
+void Port_CameraTick(void);
+void Port_CameraTurn(float right, float up);   // degrees
+void Port_CameraMove(float right, float down); // dots of the screen
+void Port_CameraZoomBy(float times);
+float Port_CameraZoom(void);
+void Port_CameraReset(void);
+void Port_CameraNext(void);  // another figure to turn around
+void Port_CameraText(void);
+bool Port_CameraTextHidden(void);
+void Port_CameraStep(void);
+void Port_CameraPicture(void);
+bool Port_WritePng(const char* path, const uint16_t* px, int w, int h);
+void Port_ReleasePads(void); // the game sees no buttons until all are let go
+void Gpu3ds_View(bool on, float zoom, float cx, float cy); // enlarges everything but text around cx, cy
+void Gpu3ds_ViewFine(const void* from, const void* to);    // packets with coordinates in 1/8 dots
+bool Port_WholeDots(void); // the player asked for it, with a file
+void Port_FineOff(bool off); // characters on whole dots, as the PlayStation drew them
+void Gpu3ds_ReadSharp(int x, int y, int w, int h, uint16_t* out); // every dot: 2w x 2h in the sharp mode
 void Port_FrameStart(void);
 
 void Port_Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void Port_LogStart(const char* path);
+int Port_SameFile(const char* path, const void* bytes, unsigned size);
+void Port_PlaceSaved(int slot); // where Aya stands, beside each save slot
+void Port_PlaceLoaded(int slot);
+void Port_PlaceRegister(const char* id);
+void Port_RecoverFiles(const char* folder); // replacements that were cut short
 void Port_LogStop(void);
 void Port_Hud(void);       // refresh the bottom screen
 bool Port_WantsQuit(void);

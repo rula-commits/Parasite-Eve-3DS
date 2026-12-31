@@ -77,6 +77,9 @@ def patch(game):
         ('third_party/psyz/psyz/src/psyz/libgpu.c', r'(// fast path for 32-bit systems\n)(\s+while \(1\) \{\n\s+if \(env->len > 0\) \{\n[^}]*\})', r'\1        Port_ListStart();\2 else Port_ListPlace(env);', 1),
         ('third_party/psyz/psyz/src/psyz/libgpu.c', r'static void GPU_Enqueue\(u_long\* packets\) \{', 'void Port_ListStart(void);\nvoid Port_ListPlace(const void*);\nstatic void GPU_Enqueue(u_long* packets) {', 1),
         # A finished picture goes to the screen at once, and room loads are timed.
+        # A save counts only once it has been read back from the card.
+        ('mods/host/pe_extension_store.c', r'if\(ok\)ok=pe_profile_replace\(temp,path\);if\(!ok\)', 'if(ok)ok=pe_profile_replace(temp,path);if(ok)ok=Port_SameFile(path,bytes,total);if(!ok)', 1),
+        ('mods/host/pe_extension_store.c', r'int pe_checkpoint_write\(', 'int Port_SameFile(const char *,const void *,unsigned);\nint pe_checkpoint_write(', 1),
         ('src/main/boot/frame_loop.c', r'Psyz_PgxpNextFrame\(\);', 'Psyz_PgxpNextFrame();\n            Port_FrameStart();', 1),
         ('src/main/boot/frame_loop.c', r'int startup=Draw_InitPipeline\(\);', 'Port_SceneLoad(1);\n    int startup=Draw_InitPipeline();\n    Port_SceneLoad(0);', 1),
         ('src/main/boot/frame_loop.c', r'int Boot_RunFrame\(void\)\n\{', 'void Port_FrameStart(void);\nvoid Port_SceneLoad(int);\nint Boot_RunFrame(void)\n{', 1),
@@ -123,7 +126,10 @@ def main():
     ap.add_argument('--toolchain', help='folder with libraries built from source instead of devkitPro')
     ap.add_argument('--selftest', action='store_true', help='build the renderer check instead of the game')
     ap.add_argument('--touchtest', action='store_true', help='with boot-test.txt, also try the touch screen on made-up data')
+    ap.add_argument('--showcase', action='store_true', help='a version that plays through its features by itself, for filming')
     args = ap.parse_args()
+    if args.showcase: portextra = ['-DSHOWCASE']
+    else: portextra = []
     work, game = os.path.abspath(args.work), os.path.join(os.path.abspath(args.work), 'game')
     os.makedirs(work, exist_ok=True)
     os.makedirs(args.out, exist_ok=True)
@@ -170,21 +176,21 @@ def main():
         jobs += [(port(n), portinc + libinc) for n in ('gpu_3ds.c', 'plat_3ds.c', 'chd_3ds.c', 'mdec_3ds.c', 'disc_3ds.c')]
         jobs += [(port('file_3ds.c'), [])]
         jobs += [(os.path.join(game, s), gameinc + modinc + libinc) for s in mod_sources()]
-        jobs += [(port('extras_3ds.c'), gameinc + modinc + libinc + ['-I' + os.path.join(KIT, 'port')])]
-        jobs += [(port(n), gameinc + libinc + ['-I' + gen, '-I' + os.path.join(KIT, 'port'), '-DPE_VERSION="3ds"'] + (['-DTOUCH_TEST'] if args.touchtest else [])) for n in ('main_3ds.c', 'touch_3ds.c', 'depth_3ds.c')]
+        jobs += [(port(n), gameinc + modinc + libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('extras_3ds.c', 'place_3ds.c', 'camera_3ds.c')]
+        jobs += [(port(n), gameinc + libinc + ['-I' + gen, '-I' + os.path.join(KIT, 'port'), '-DPE_VERSION="3ds"'] + (['-DTOUCH_TEST'] if args.touchtest else [])) for n in ('main_3ds.c', 'touch_3ds.c', 'depth_3ds.c', 'fine_3ds.c')]
     stamp = os.path.getmtime(os.path.join(KIT, 'port', 'port_3ds.h'))
-    if args.touchtest:
+    if args.touchtest or args.showcase:
         stamp = time.time()
     todo, objs = [], []
     for src, flags in jobs:
         tag = re.sub(r'\W+', '_', os.path.relpath(src, KIT if src.startswith(KIT + os.sep + 'port') else game) + ''.join(f for f in flags if 'OVERLAY' in f))
-        o = os.path.join(obj, ('t_' if args.selftest else 'd_' if args.touchtest and tag.startswith('port') else '') + tag + '.o')
+        o = os.path.join(obj, ('t_' if args.selftest else 'd_' if args.touchtest and tag.startswith('port') else 'v_' if args.showcase and tag.startswith('port') else '') + tag + '.o')
         objs.append(o)
         if not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(src), stamp if 'port' in tag else 0):
             todo.append((src, flags, o))
     print('Compiling %d of %d files' % (len(todo), len(jobs)))
     def one(j):
-        r = subprocess.run(base + j[1] + ['-c', j[0], '-o', j[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r = subprocess.run(base + j[1] + portextra + ['-c', j[0], '-o', j[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return (j[0], r.stdout) if r.returncode else None
     with ThreadPoolExecutor(os.cpu_count() or 2) as ex:
         bad = [r for r in ex.map(one, todo) if r]
@@ -192,13 +198,13 @@ def main():
         for s, e in bad[:12]:
             print('---', s, '\n' + '\n'.join([l for l in e.splitlines() if 'error' in l][:6]))
         sys.exit('%d files did not compile' % len(bad))
-    name = 'selftest' if args.selftest else 'touchtest' if args.touchtest else 'parasite-eve'
+    name = 'selftest' if args.selftest else 'touchtest' if args.touchtest else 'parasite-eve-showcase' if args.showcase else 'parasite-eve'
     elf = os.path.join(work, name + '.elf')
     rsp = os.path.join(work, 'objects.txt')
     open(rsp, 'w').write('\n'.join('"%s"' % o.replace('\\', '/') for o in objs))
-    run([t['cc'], *ARCH, *t['link'], '@' + rsp, sdl, *t['libs'], *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=abort,--wrap=pe_log']), '-Wl,-Map,' + elf + '.map', '-o', elf])
+    run([t['cc'], *ARCH, *t['link'], '@' + rsp, sdl, *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + elf + '.map', '-o', elf])
     smdh = os.path.join(work, name + '.smdh')
-    run([t['smdh'], '--create', 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
+    run([t['smdh'], '--create', 'Parasite Eve showcase' if args.showcase else 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
     dst = os.path.join(args.out, name + '.3dsx')
     run([t['tdsx'], elf, dst, '--smdh=' + smdh])
     print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6))

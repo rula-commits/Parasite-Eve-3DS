@@ -8,9 +8,9 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 12". It has not been played from start to finish yet.
+This is version "test 18". It has not been played from start to finish yet.
 
-![The touch screen: map, fight, save slots, and extras](docs/touch-screens.png)
+![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
 
 *Shown with made-up letters and window art. In the game, they come from your discs.*
 
@@ -19,11 +19,13 @@ This is version "test 12". It has not been played from start to finish yet.
 - Uses both screens. The touch screen shows a map while you explore, gauges and
   large buttons in fights, and the game's own menus to tap.
 - Draws a sharper picture (640x448, shrunk to the screen).
+- Draws characters and their shadows finer than whole dots, so that they wobble less.
 - Shows depth with the 3D slider up.
 - Shows up to 60 pictures a second by drawing one halfway between each two. The
   game itself still runs at 30.
 - Shortens black fades of up to one second, as around doors, to half.
 - Saves anywhere while exploring, in five slots.
+- Has a camera mode that freezes the game and looks around.
 - Adds optional extras, all off at first.
 
 ## Build
@@ -76,12 +78,38 @@ then stand at different depths. The rooms are paintings, so walls and furniture 
 flat. The sharp picture is off while 3D is on, because the screen cannot do both, and
 it comes back when the slider is down. Movies have no depth.
 
+## Camera mode
+
+Tap Camera while exploring, in a fight, or when someone asks you a question. In other
+scenes, push the C-Stick for a third of a second. The game freezes, and you can look around.
+
+| Control | What it does |
+| --- | --- |
+| Circle Pad | Turn around a character, higher or lower |
+| C-Stick, D-pad | Move the view |
+| L, R | Zoom out and in, up to six times |
+| A | Go on by one frame. Hold it to go on slowly |
+| X | Hide or show text and gauges |
+| Y | Save a picture in `sdmc:/parasite-eve/pictures/` |
+| SELECT, START | Turn around someone else, start again |
+| B | Back to the game |
+
+The rooms are paintings, so only the characters turn. Effects, such as flashes, always
+face you. In a room the size of the screen, the view can move only after you zoom in.
+Pictures are 640x448, or 320x224 with 3D on.
+
+## The map
+
+Slide the map to move it, and tap + or - to change its size. Tap it to go back to Aya.
+It also goes back by itself when you walk on.
+
 ## Saving anywhere
 
 Tap Save, load while exploring to use one of five slots. On the title screen, tap
 Load a slot. A slot holds what a normal save holds: loading it starts the saved room
 again, and a fight in progress is not kept. The slots are the files
-`quicksave_0.pec` to `quicksave_4.pec` in `sdmc:/parasite-eve/`. The game's own
+`quicksave_0.pec` to `quicksave_4.pec` in `sdmc:/parasite-eve/`. A load starts
+the room again and puts Aya back where she stood, from the `.pos` file beside each save. The game's own
 save points and memory cards work as before.
 
 ## Extras
@@ -104,6 +132,12 @@ With all of them off, the game plays as the original.
 
 Maps, stacks, and key items are kept with your saves. **Copy
 `sdmc:/parasite-eve/memory-cards/` somewhere safe before you first use them.**
+
+## Steadier characters
+
+The PlayStation put every corner of a character on a whole dot, which made them
+wobble. This version keeps sixteenths of a dot. To see the characters as they were,
+put an empty file named `whole-dots.txt` in `sdmc:/parasite-eve/`.
 
 ## If something goes wrong
 
@@ -128,6 +162,9 @@ Never send disc files.
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
 | `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
 | `port/touch_3ds.c` | Touch screen in the style of the game's windows |
+| `port/camera_3ds.c` | Camera mode |
+| `port/fine_3ds.c` | Places the characters finer than whole dots |
+| `port/place_3ds.c` | Keeps where Aya stands, beside each save slot |
 | `port/extras_3ds.c` | Switches for the port's optional features |
 | `port/mdec_3ds.c` | Fast movie picture decoder, on two processor cores |
 | `port/disc_3ds.c` | Disc reads with a cache and read-ahead |
@@ -149,4 +186,6 @@ revisions of PsyZ and SDL that belong to it.
 - Parasite Eve belongs to Square Enix. This project is not connected with
   Square Enix, Nintendo, or the authors of the port.
 
-Thanks to khasinski and the port's contributors, and to devkitPro.
+Thanks to khasinski and the port's contributors, and to devkitPro. The idea of keeping
+busy textures in video memory comes from [CitroGX](https://github.com/EstebanPdN/CitroGX)
+and its measurements; none of its code is used.

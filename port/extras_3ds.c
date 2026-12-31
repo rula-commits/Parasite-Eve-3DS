@@ -36,6 +36,8 @@ static int Start(void) {
     pe_dialogue_skip_register(id);
     pe_scene_forward_register(id);
     pe_hidden_sparkles_register(id);
+    Port_PlaceRegister(id);
+    Port_CameraRegister(id);
     return 0;
 }
 static void End(void) {
@@ -131,6 +133,9 @@ void Port_ExtraStep(int i) {
 void Port_ExtrasSave(void) { // when the page closes, not at every tap
     if (!changed) return;
     changed = false;
+#ifdef SHOWCASE
+    return;
+#endif
     pe_menu_save_settings();
     char line[120];
     int n = 0;
@@ -206,9 +211,11 @@ const uint8_t *Port_AreaMap(int *w, int *h, uint32_t *version) { *w = map_w; *h 
 void pe_toast(const char *text) {
     int slot, at = 0; // the port counts its slots from 0
     char own[40];
-    if (sscanf(text, "Quick saved to slot %d", &slot) == 1) snprintf(own, sizeof own, "Saved in slot %d", slot + 1), text = own;
-    else if (sscanf(text, "Quick loaded slot %d", &slot) == 1) snprintf(own, sizeof own, "Loaded slot %d", slot + 1), text = own;
+    if (sscanf(text, "Quick saved to slot %d", &slot) == 1) snprintf(own, sizeof own, "Saved in slot %d", slot + 1), text = own, Port_PlaceSaved(slot);
+    else if (sscanf(text, "Quick loaded slot %d", &slot) == 1) snprintf(own, sizeof own, "Loaded slot %d", slot + 1), text = own, Port_PlaceLoaded(slot);
     else if (sscanf(text, "Slot %d is %n", &slot, &at) == 1 && at) snprintf(own, sizeof own, "Slot %d is %s", slot + 1, text + at), text = own;
+    else if (strstr(text, "previous checkpoint was kept")) text = "Not saved: the SD card refused. The older save is still there.";
+    else if (strstr(text, "can't be saved right now")) text = "You can't save at this moment.";
     Port_Log("message: %s", text);
     Port_TouchMessage(text);
 }
