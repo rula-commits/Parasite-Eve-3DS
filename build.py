@@ -125,10 +125,7 @@ def main():
     ap.add_argument('--toolchain', help='folder with libraries built from source instead of devkitPro')
     ap.add_argument('--selftest', action='store_true', help='build the renderer check instead of the game')
     ap.add_argument('--touchtest', action='store_true', help='with boot-test.txt, also try the touch screen on made-up data')
-    ap.add_argument('--showcase', action='store_true', help='a version that plays through its features by itself, for filming')
     args = ap.parse_args()
-    if args.showcase: portextra = ['-DSHOWCASE']
-    else: portextra = []
     work, game = os.path.abspath(args.work), os.path.join(os.path.abspath(args.work), 'game')
     os.makedirs(work, exist_ok=True)
     os.makedirs(args.out, exist_ok=True)
@@ -177,18 +174,18 @@ def main():
         jobs += [(port(n), gameinc + modinc + libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('extras_3ds.c', 'place_3ds.c', 'camera_3ds.c')]
         jobs += [(port(n), gameinc + libinc + ['-I' + gen, '-I' + os.path.join(KIT, 'port'), '-DPE_VERSION="3ds"'] + (['-DTOUCH_TEST'] if args.touchtest else [])) for n in ('main_3ds.c', 'touch_3ds.c', 'depth_3ds.c', 'fine_3ds.c')]
     stamp = max(os.path.getmtime(port(n)) for n in os.listdir(os.path.join(KIT, 'port')) if n.endswith(('.h', '.inc')))
-    if args.touchtest or args.showcase:
+    if args.touchtest:
         stamp = time.time()
     todo, objs = [], []
     for src, flags in jobs:
         tag = re.sub(r'\W+', '_', os.path.relpath(src, KIT if src.startswith(KIT + os.sep + 'port') else game) + ''.join(f for f in flags if 'OVERLAY' in f))
-        o = os.path.join(obj, ('t_' if args.selftest else 'd_' if args.touchtest and tag.startswith('port') else 'v_' if args.showcase and tag.startswith('port') else '') + tag + '.o')
+        o = os.path.join(obj, ('t_' if args.selftest else 'd_' if args.touchtest and tag.startswith('port') else '') + tag + '.o')
         objs.append(o)
         if not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(src), stamp if 'port' in tag or 'psyz_spu' in tag else 0):
             todo.append((src, flags, o))
     print('Compiling %d of %d files' % (len(todo), len(jobs)))
     def one(j):
-        r = subprocess.run(base + j[1] + portextra + ['-c', j[0], '-o', j[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r = subprocess.run(base + j[1] + ['-c', j[0], '-o', j[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return (j[0], r.stdout) if r.returncode else None
     with ThreadPoolExecutor(os.cpu_count() or 2) as ex:
         bad = [r for r in ex.map(one, todo) if r]
@@ -196,13 +193,13 @@ def main():
         for s, e in bad[:12]:
             print('---', s, '\n' + '\n'.join([l for l in e.splitlines() if 'error' in l][:6]))
         sys.exit('%d files did not compile' % len(bad))
-    name = 'selftest' if args.selftest else 'touchtest' if args.touchtest else 'parasite-eve-showcase' if args.showcase else 'parasite-eve'
+    name = 'selftest' if args.selftest else 'touchtest' if args.touchtest else 'parasite-eve'
     elf = os.path.join(work, name + '.elf')
     rsp = os.path.join(work, 'objects.txt') # names from the work folder: devkitPro's compiler for Windows cannot read /c/...
     open(rsp, 'w').write('\n'.join('"%s"' % os.path.relpath(o, work).replace('\\', '/') for o in objs))
     run([t['cc'], *ARCH, *t['link'], '@objects.txt', *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=Scene_SetStoryDay,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + name + '.elf.map', '-o', name + '.elf'], cwd=work)
     smdh = os.path.join(work, name + '.smdh')
-    run([t['smdh'], '--create', 'Parasite Eve showcase' if args.showcase else 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
+    run([t['smdh'], '--create', 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
     dst = os.path.join(args.out, name + '.3dsx')
     run([t['tdsx'], elf, dst, '--smdh=' + smdh])
     print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6))

@@ -669,12 +669,7 @@ static u32 pad_now;
 static unsigned pad_until;
 
 static void Press(const Button *b, int x, int y);
-#ifdef SHOWCASE
-#include "showcase_3ds.inc"
-u32 Port_TouchPad(void) { return pad_now | demo_pad; }
-#else
 u32 Port_TouchPad(void) { return pad_now; }
-#endif
 
 static void Press(const Button *b, int x, int y) {
     bool ask = b->action == A_TITLE || b->action == A_QUIT || (b->action == A_SAVE && slot_used[b->pad]) || (b->action == A_LOAD && Port_GameLoaded());
@@ -732,9 +727,6 @@ void Port_TouchFrame(bool down, int x, int y) {
 #ifdef TOUCH_TEST
     if (test_tick) test_tick();
     if (test_touch) { down = test_touch > 0; x = test_x; y = test_y; }
-#endif
-#ifdef SHOWCASE
-    DemoFrame(&down, &x, &y);
 #endif
     int next = PickScreen();
     bool fresh = next != screen, themed = false;
@@ -834,12 +826,6 @@ void Port_TouchFrame(bool down, int x, int y) {
     drawn_sure = sure;
     drawn_held = held;
     if (*message) DrawMessage();
-#ifdef SHOWCASE
-    RingOn();
-#endif
     if (dx1 > dx0) Gpu3ds_Panel(&px[0][0], dx0, dy0, dx1, dy1);
-#ifdef SHOWCASE
-    RingOff();
-#endif
     dx0 = W; dy0 = H; dx1 = dy1 = 0;
 }

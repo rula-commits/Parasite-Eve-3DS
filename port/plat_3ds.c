@@ -684,9 +684,6 @@ static void ShowHalfway(void) {
 void Port_SetOptions(bool sharp, bool smooth) {
     if (!Gpu3ds_GetEyes()) Gpu3ds_SetWide(want_sharp = sharp); // 3D leaves it as the player had it
     want_smooth = Gpu3ds_SetSmooth(smooth);
-#ifdef SHOWCASE
-    return;
-#endif
     FILE* f = fopen(OPTIONS, "w");
     if (!f) return;
     fprintf(f, "sharp %d\nsmooth %d\n", want_sharp, want_smooth);

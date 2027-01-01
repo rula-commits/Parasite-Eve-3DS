@@ -498,14 +498,8 @@ static void EyesTest(void) {
     g_OtBufferTable[0] = (void *)ot[0];
     g_OtBufferTable[1] = (void *)ot[1];
     Port_TestSlider(false);
-#ifdef SHOWCASE // plays the part of the game for the showcase script
-    int figure = 150, fight = 0, menu = 0, frames = 1 << 30;
-    u32 before = 0;
-    g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048;
-#else
     int frames = 90;
     Port_Log("3D test: %s", Gpu3ds_SetEyes(1) ? "on" : "NOT on");
-#endif
     for (int i = 0; i < 2; i++) {
         SetDefDrawEnv(&draw[i], 0, i * 224, 320, 224);
         SetDefDispEnv(&disp[i], 0, (1 - i) * 224, 320, 224);
@@ -516,26 +510,7 @@ static void EyesTest(void) {
     int s = 0;
     u64 t0 = Port_Us();
     for (int f = 0; f < frames; f++) {
-#ifdef SHOWCASE
-        const u32 room = 1 << 17 | 6 << 12 | 8 << 7, reset = 0x90F, pad = Port_TouchPad();
-        bool on, title = (u32)g_SceneDispatchCur == 0xA9400048u;
-        int loaded = 0;
-        if (title) PE_HOOK(PE_HOOK_TITLE_FRAME, &loaded);
-        else Frames(1);
-        if (title && loaded) { g_SceneDispatchCur = g_SceneDispatchToken = room; g_GameState.flags = 0; g_GameStateFlags = 0; }
-        if (!title && (pad & reset) == reset) { g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048; g_GameStateFlags = 0; }
-        if (!title && (pad & reset) != reset) {
-            if (pad & 0x2000) figure += 3;
-            if (pad & 0x8000) figure -= 3;
-            if (pad & 0x10 && !(before & 0x10) && !menu) menu = 150;
-            if (menu) { menu--; __wrap_Mouse_NoteDialogueChoice(0, 0, 0, 0); }
-            if (!strcmp(Port_ExtraValue(9, &on), "At every chance")) fight++;
-            g_GameStateFlags = fight > 200 && fight < 500 ? 2 : 0;
-        }
-        before = pad;
-#else
         int figure = 150 + f % 10 * 4;
-#endif
         Port_FrameStart();
         ClearOTagR(ot[s], 4096);
         for (int i = 0; i < 400; i++) Psyz_GpuEnsureInterpolationPair(shapes[0][i].w, shapes[1][i].w); // as the game does
@@ -873,33 +848,7 @@ static void CameraTest(void) {
     PE_HOOK(PE_HOOK_SCENE_START, NULL);
     cam_t = cam_frames = 0;
     test_tick = SteadyScript;
-#ifdef SHOWCASE // plays the part of the game for the showcase script
-    int fight = 0, menu = 0;
-    u32 before = 0;
-    test_tick = NULL;
-    Port_QuickSave(0);
-    PE_HOOK(PE_HOOK_FRAME, NULL);
-    PE_HOOK(PE_HOOK_FRAME_DRAWN, NULL);
-    g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048;
-#endif
     while (cam_seen < 1290) {
-#ifdef SHOWCASE
-        const u32 room_id = 1 << 17 | 6 << 12 | 8 << 7, reset = 0x90F, pad = Port_TouchPad();
-        bool on, title = (u32)g_SceneDispatchCur == 0xA9400048u;
-        int loaded = 0;
-        if (title) PE_HOOK(PE_HOOK_TITLE_FRAME, &loaded);
-        if (title && loaded) { g_SceneDispatchCur = g_SceneDispatchToken = room_id; g_GameState.flags = 0; g_GameStateFlags = 0; g_GlobalFrameCounter[0] = 0; }
-        if (!title && (pad & reset) == reset) { g_SceneDispatchCur = g_SceneDispatchToken = 0xA9400048; g_GameStateFlags = 0; }
-        if (!title && (pad & reset) != reset) {
-            man_x += pad & 0x2000 ? 6 : pad & 0x8000 ? -6 : 0;
-            if (pad & 0x10 && !(before & 0x10) && !menu) menu = 150;
-            if (menu) { menu--; __wrap_Mouse_NoteDialogueChoice(0, 0, 0, 0); }
-            if (!strcmp(Port_ExtraValue(9, &on), "At every chance")) fight++;
-            g_GameStateFlags = fight > 200 && fight < 500 ? 2 : 0;
-        }
-        before = pad;
-        if (title) { ClearImage(&(RECT){0, 0, 320, 448}, 0, 0, 60); DrawSync(0); VSync(2); continue; }
-#endif
         Port_FrameStart();
         Field_HandleStateTransition();
         PE_HOOK(PE_HOOK_FRAME, NULL);
@@ -980,10 +929,6 @@ static void TouchTest(void) {
     Port_ExtrasStart();
     g_ActiveActor = &core;
     ExtrasTest();
-#ifdef SHOWCASE
-    MadeUpArt();
-    Draw_BlendColor(0x404040);
-#endif
     if (access("sdmc:/parasite-eve/camera-test.txt", F_OK) == 0) { MadeUpArt(); Draw_BlendColor(0x404040); CameraTest(); return; }
     EyesTest();
     LoadScreen();

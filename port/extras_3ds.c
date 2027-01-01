@@ -139,9 +139,6 @@ void Port_ExtraStep(int i) {
 void Port_ExtrasSave(void) { // when the page closes, not at every tap
     if (!changed) return;
     changed = false;
-#ifdef SHOWCASE
-    return;
-#endif
     pe_menu_save_settings();
     char line[120];
     int n = 0;
