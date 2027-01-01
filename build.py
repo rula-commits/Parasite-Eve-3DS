@@ -30,14 +30,14 @@ def find_tools(args):
     dkp = os.environ.get('DEVKITPRO') or ('C:/devkitPro' if os.name == 'nt' else '/opt/devkitpro')
     if os.name == 'nt' and dkp.startswith('/opt'):
         dkp = 'C:/devkitPro'
-    t = args.toolchain
+    t = args.toolchain and os.path.abspath(args.toolchain)
     if t:  # libraries built from source, see docs
         p = lambda *a: os.path.join(t, *a)
         nl = p('nlout', 'arm-none-eabi')
         libgcc = out(['arm-none-eabi-gcc', *ARCH, '-print-libgcc-file-name'])
         return dict(cc='arm-none-eabi-gcc', ar='arm-none-eabi-ar', strip='arm-none-eabi-strip', picasso=p('picasso', 'picasso'),
                     tdsx=p('3dstools', '3dsxtool'), smdh=p('3dstools', 'smdhtool'), icon=p('libctru', 'libctru', 'default_icon.png'),
-                    inc=[nl + '/include', p('libctru/libctru/include'), p('citro3d/include')], sdl_a=p('sdl', 'libSDL3.a'),
+                    inc=[nl + '/include', p('libctru/libctru/include'), p('citro3d/include')],
                     link=['-nostartfiles', '-nostdlib', '-T', p('devkitarm-crtls', '3dsx.ld'), '-Wl,-d,--emit-relocs,--use-blx,--gc-sections',
                           p('obj', '3dsx_crt0.o'), *[out(['arm-none-eabi-gcc', *ARCH, '-print-file-name=' + c]) for c in ('crti.o', 'crtbegin.o', 'crtend.o', 'crtn.o')]],
                     libs=['-L' + p('lib'), '-L' + nl + '/lib', '-Wl,--start-group', '-lcitro3d', '-lctru', '-lm', '-lc', '-lsysbase', libgcc, '-Wl,--end-group'])
@@ -46,7 +46,7 @@ def find_tools(args):
     b = dkp + '/devkitARM/bin/arm-none-eabi-'
     tool = dkp + '/tools/bin/'
     return dict(cc=b + 'gcc' + W, ar=b + 'ar' + W, strip=b + 'strip' + W, picasso=tool + 'picasso' + W, tdsx=tool + '3dsxtool' + W,
-                smdh=tool + 'smdhtool' + W, icon=dkp + '/libctru/default_icon.png', inc=[dkp + '/libctru/include'], sdl_a=None,
+                smdh=tool + 'smdhtool' + W, icon=dkp + '/libctru/default_icon.png', inc=[dkp + '/libctru/include'],
                 link=['-specs=3dsx.specs', '-Wl,--gc-sections'],
                 libs=['-L' + dkp + '/libctru/lib', '-lcitro3d', '-lctru', '-lm'], dkp=dkp)
 
@@ -59,7 +59,9 @@ def fetch(game):
     if not os.path.exists(os.path.join(psyz, 'psyz', 'CMakeLists.txt')):
         run(['git', '-C', game, 'submodule', 'update', '--init', 'third_party/psyz'])
     if not os.path.exists(os.path.join(psyz, 'external', 'SDL', 'CMakeLists.txt')):
-        run(['git', '-C', psyz, 'submodule', 'update', '--init', 'external/SDL'])
+        # Only its headers are needed, so without its history.
+        if subprocess.run(['git', '-C', psyz, 'submodule', 'update', '--init', '--depth', '1', 'external/SDL']).returncode:
+            run(['git', '-C', psyz, 'submodule', 'update', '--init', 'external/SDL'])
 
 def patch(game):
     """Small edits for a 32-bit console. Each must match, so a changed source is noticed."""
@@ -116,18 +118,6 @@ def patch(game):
     open(stamp, 'w').write(want)
     return want
 
-def build_sdl(t, game, work):
-    if t['sdl_a']:
-        return t['sdl_a']
-    lib = os.path.join(work, 'sdl', 'libSDL3.a')
-    if not os.path.exists(lib):
-        print('Building SDL')
-        run(['cmake', '-S', os.path.join(game, 'third_party/psyz/external/SDL'), '-B', os.path.join(work, 'sdl'), '-G', 'Unix Makefiles',
-             '-DCMAKE_TOOLCHAIN_FILE=' + t['dkp'] + '/cmake/3DS.cmake', '-DCMAKE_BUILD_TYPE=Release', '-DSDL_SHARED=OFF', '-DSDL_STATIC=ON',
-             '-DSDL_TEST_LIBRARY=OFF', '-DSDL_GPU=OFF', '-DSDL_RENDER=OFF', '-DSDL_CAMERA=OFF'], stdout=subprocess.DEVNULL)
-        run(['cmake', '--build', os.path.join(work, 'sdl'), '--parallel', str(os.cpu_count() or 2)], stdout=subprocess.DEVNULL)
-    return lib
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--work', default=os.path.join(KIT, 'work'))
@@ -158,7 +148,6 @@ def main():
     if args.toolchain:
         os.makedirs(os.path.join(args.toolchain, 'obj'), exist_ok=True)
         run([t['cc'], *ARCH, '-x', 'assembler-with-cpp', '-c', os.path.join(args.toolchain, 'devkitarm-crtls/3dsx_crt0.s'), '-o', os.path.join(args.toolchain, 'obj', '3dsx_crt0.o')])
-    sdl = build_sdl(t, game, work)
 
     psyz = os.path.join(game, 'third_party', 'psyz')
     base = [t['cc'], *ARCH, '-include', os.path.join(gen, 'int32.h'), '-O2', '-std=gnu11', '-fsigned-char', '-fwrapv', '-D__3DS__', '-D__psyz', '-mword-relocations',
@@ -183,7 +172,7 @@ def main():
         jobs += [(os.path.join(psyz, 'psyz/src/psyz', n), libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('libgte_sw_sqrt.c', 'psyz_spu.c')]
         jobs += [(os.path.join(psyz, 'psyz/src/platform/plat_unix.c'), libinc)]
         jobs += [(port(n), portinc + libinc) for n in ('gpu_3ds.c', 'plat_3ds.c', 'chd_3ds.c', 'mdec_3ds.c', 'disc_3ds.c')]
-        jobs += [(port('file_3ds.c'), [])]
+        jobs += [(port('file_3ds.c'), []), (port('sdl_3ds.c'), libinc)]
         jobs += [(os.path.join(game, s), gameinc + modinc + libinc) for s in mod_sources()]
         jobs += [(port(n), gameinc + modinc + libinc + ['-I' + os.path.join(KIT, 'port')]) for n in ('extras_3ds.c', 'place_3ds.c', 'camera_3ds.c')]
         jobs += [(port(n), gameinc + libinc + ['-I' + gen, '-I' + os.path.join(KIT, 'port'), '-DPE_VERSION="3ds"'] + (['-DTOUCH_TEST'] if args.touchtest else [])) for n in ('main_3ds.c', 'touch_3ds.c', 'depth_3ds.c', 'fine_3ds.c')]
@@ -209,9 +198,9 @@ def main():
         sys.exit('%d files did not compile' % len(bad))
     name = 'selftest' if args.selftest else 'touchtest' if args.touchtest else 'parasite-eve-showcase' if args.showcase else 'parasite-eve'
     elf = os.path.join(work, name + '.elf')
-    rsp = os.path.join(work, 'objects.txt')
-    open(rsp, 'w').write('\n'.join('"%s"' % o.replace('\\', '/') for o in objs))
-    run([t['cc'], *ARCH, *t['link'], '@' + rsp, sdl, *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=Scene_SetStoryDay,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + elf + '.map', '-o', elf])
+    rsp = os.path.join(work, 'objects.txt') # names from the work folder: devkitPro's compiler for Windows cannot read /c/...
+    open(rsp, 'w').write('\n'.join('"%s"' % os.path.relpath(o, work).replace('\\', '/') for o in objs))
+    run([t['cc'], *ARCH, *t['link'], '@objects.txt', *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=Scene_SetStoryDay,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + name + '.elf.map', '-o', name + '.elf'], cwd=work)
     smdh = os.path.join(work, name + '.smdh')
     run([t['smdh'], '--create', 'Parasite Eve showcase' if args.showcase else 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
     dst = os.path.join(args.out, name + '.3dsx')

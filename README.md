@@ -8,7 +8,7 @@ US discs. It downloads the public source of
 **There is no ready-made game here.** The kit contains no game data, no copy of
 the port's source, and no built file. Please do not ask for them.
 
-This is version "test 29". It has been tested in an emulator only, not yet on a
+This is version "test 30". It has been tested in an emulator only, not yet on a
 console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)
@@ -42,7 +42,7 @@ You need a New 3DS or New 3DS XL with Luma3DS and the Homebrew Launcher.
 
 **Linux and macOS**
 
-1. Install devkitPro with the `3ds-dev` group, Python 3, Git, and CMake.
+1. Install devkitPro with the `3ds-dev` group, Python 3, and Git.
 2. Run `python3 build.py`.
 
 The result is `out/parasite-eve.3dsx`.
@@ -187,6 +187,7 @@ Never send disc files.
 | `tools/hd-textures.html` | Makes a DuckStation pack ready for the 3DS, in a browser |
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
 | `port/spu_3ds.inc` | Makes the game's sound in a fraction of the time |
+| `port/sdl_3ds.c` | The few SDL functions that the game calls, so that SDL itself need not be built |
 | `port/depth_3ds.c` | How far away each shape is, for the 3D screen |
 | `port/touch_3ds.c` | Touch screen in the style of the game's windows |
 | `port/camera_3ds.c` | Camera mode |

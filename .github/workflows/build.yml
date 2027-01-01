@@ -10,6 +10,6 @@ jobs:
     container: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y --no-install-recommends git python3 cmake make
+      - run: apt-get update && apt-get install -y --no-install-recommends git python3
       - run: python3 build.py
       - run: python3 build.py --selftest

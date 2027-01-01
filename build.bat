@@ -9,6 +9,6 @@ if not exist "%SH%" (
 )
 set CHERE_INVOKING=1
 cd /d "%~dp0"
-"%SH%" -lc "pacman -Sy --needed --noconfirm 3ds-dev git python cmake make && python build.py"
+"%SH%" -lc "pacman -Sy --needed --noconfirm 3ds-dev git python && python build.py"
 if errorlevel 1 (echo. & echo The build failed. The lines above say why.) else (echo. & echo Done: out\parasite-eve.3dsx)
 pause
