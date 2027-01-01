@@ -125,7 +125,7 @@ def main():
     ap.add_argument('--toolchain', help='folder with libraries built from source instead of devkitPro')
     ap.add_argument('--selftest', action='store_true', help='build the renderer check instead of the game')
     ap.add_argument('--touchtest', action='store_true', help='with boot-test.txt, also try the touch screen on made-up data')
-    ap.add_argument('--cia', action='store_true', help='also pack a .cia for the HOME Menu of your own console (needs makerom)')
+    ap.add_argument('--cia', action='store_true', help='also pack a .cia for the HOME Menu (needs makerom)')
     args = ap.parse_args()
     makerom = shutil.which('makerom') or next((p for p in (os.path.join(KIT, 'makerom'), os.path.join(KIT, 'makerom.exe')) if os.path.isfile(p)), None)
     args.cia = args.cia or bool(makerom and os.path.dirname(makerom) == KIT) # put beside this file: no option needed
@@ -212,7 +212,7 @@ def main():
         dst = os.path.join(args.out, name + '.cia')
         run([makerom, '-f', 'cia', '-target', 't', '-rsf', os.path.join(KIT, 'cia', 'cia.rsf'), '-elf', elf, '-icon', smdh,
              '-banner', os.path.join(KIT, 'cia', 'banner.bnr'), '-o', dst])
-        print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6), '(for your own console: please do not share it)')
+        print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6))
 
 if __name__ == '__main__':
     main()

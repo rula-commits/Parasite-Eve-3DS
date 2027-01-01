@@ -1,5 +1,5 @@
-# Checks that the kit still builds with devkitPro. It keeps no built file,
-# because the port that the kit downloads has no licence to share builds.
+# Checks that the kit still builds with devkitPro. It keeps no built file:
+# releases are made by hand, with the licences of their parts.
 name: Build check
 on: [push, pull_request, workflow_dispatch]
 permissions:

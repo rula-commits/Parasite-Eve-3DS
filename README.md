@@ -5,8 +5,9 @@ US discs. It downloads the public source of
 [khasinski/parasite-eve-pc](https://github.com/khasinski/parasite-eve-pc), adds a
 3DS layer, and makes a `.3dsx`.
 
-**There is no ready-made game here.** The kit contains no game data, no copy of
-the port's source, and no built file. Please do not ask for them.
+**Ready-made versions** (`.cia` and `.3dsx`) are on the [Releases page](https://github.com/rula-commits/Parasite-Eve-3DS/releases),
+with khasinski's permission. You still need your own US discs: no game data is included
+there or here, so please do not ask for it. With a ready-made version, go straight to [Play](#play).
 
 This is version "test 30". It has been tested in an emulator only, not yet on a
 console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
@@ -54,8 +55,8 @@ The result is `out/parasite-eve.3dsx`.
 2. Build as above. `out/parasite-eve.cia` appears beside the `.3dsx`.
 3. Install it with FBI. It uses the same `sdmc:/parasite-eve/` folder and the same saves.
 
-The `.cia` is for New 3DS only. It has run in an emulator, not yet on a console. It is
-a built game like the `.3dsx`, so please keep it for yourself (see Licences).
+The `.cia` is for New 3DS only. It has run in an emulator, not yet on a console. If you
+share what you build, add the licences of its parts (see Licences).
 
 The kit has been built on Linux with libraries compiled from devkitPro's public
 source, using GCC 13 and GCC 15. GitHub also builds it after every change with
@@ -63,11 +64,11 @@ devkitPro's own packages, on Linux and, through `build.bat`, on Windows.
 
 ## Play
 
-1. Copy `parasite-eve.3dsx` to `sdmc:/3ds/`.
+1. Copy `parasite-eve.3dsx` to `sdmc:/3ds/`, or install `parasite-eve.cia` with FBI.
 2. Create the folder `sdmc:/parasite-eve/`.
 3. Copy the `.cue` and `.bin` files of both of your US discs into it. Keep the
    file names, because each `.cue` names its `.bin`. CHD files do not work here.
-4. Start it from the Homebrew Launcher.
+4. Start it from the Homebrew Launcher, or the `.cia` from the HOME Menu.
 
 Sound needs `sdmc:/3ds/dspfirm.cdc`, which the DSP1 app makes from your own
 console. Without it the game should run silently.
@@ -217,8 +218,7 @@ revisions of PsyZ and SDL that belong to it.
 
 - The files in this kit are under the [MIT licence](LICENSE).
 - [parasite-eve-pc](https://github.com/khasinski/parasite-eve-pc) has no
-  open-source licence, so its authors keep their rights. Keep what you build for
-  yourself.
+  open-source licence. khasinski has agreed to 3DS builds being published here.
 - PsyZ, which the port uses, is under MPL 2.0, and so is `port/spu_3ds.inc`, which
   builds on it. PsyZ's `decomp` folder is MIT, and its own licence file names parts without a licence.
 - The finer letters, labels, and numbers are drawn from the fonts Roboto Slab and
