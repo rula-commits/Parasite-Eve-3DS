@@ -125,7 +125,12 @@ def main():
     ap.add_argument('--toolchain', help='folder with libraries built from source instead of devkitPro')
     ap.add_argument('--selftest', action='store_true', help='build the renderer check instead of the game')
     ap.add_argument('--touchtest', action='store_true', help='with boot-test.txt, also try the touch screen on made-up data')
+    ap.add_argument('--cia', action='store_true', help='also pack a .cia for the HOME Menu of your own console (needs makerom)')
     args = ap.parse_args()
+    makerom = shutil.which('makerom') or next((p for p in (os.path.join(KIT, 'makerom'), os.path.join(KIT, 'makerom.exe')) if os.path.isfile(p)), None)
+    args.cia = args.cia or bool(makerom and os.path.dirname(makerom) == KIT) # put beside this file: no option needed
+    if args.cia and not makerom:
+        sys.exit('The .cia needs makerom. Download it from https://github.com/3DSGuy/Project_CTR/releases\nand put it next to build.py.')
     work, game = os.path.abspath(args.work), os.path.join(os.path.abspath(args.work), 'game')
     os.makedirs(work, exist_ok=True)
     os.makedirs(args.out, exist_ok=True)
@@ -199,10 +204,15 @@ def main():
     open(rsp, 'w').write('\n'.join('"%s"' % os.path.relpath(o, work).replace('\\', '/') for o in objs))
     run([t['cc'], *ARCH, *t['link'], '@objects.txt', *t['libs'], '-Wl,--wrap=rename', *([] if args.selftest else ['-Wl,--wrap=Mouse_NoteDialogueChoice,--wrap=Save_DeserializeTail,--wrap=Scene_SetStoryDay,--wrap=abort,--wrap=pe_log', '-Wl,--wrap=Render_TransformMorphVertices,--wrap=Psyz_GteCopyPgxpSxy,--wrap=Render_DrawActorShadow,--wrap=RotTransPers']), '-Wl,-Map,' + name + '.elf.map', '-o', name + '.elf'], cwd=work)
     smdh = os.path.join(work, name + '.smdh')
-    run([t['smdh'], '--create', 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', t['icon'], smdh], stdout=subprocess.DEVNULL)
+    run([t['smdh'], '--create', 'Parasite Eve', 'Native port for New 3DS', 'recompilation kit', os.path.join(KIT, 'cia', 'icon.png'), smdh], stdout=subprocess.DEVNULL)
     dst = os.path.join(args.out, name + '.3dsx')
     run([t['tdsx'], elf, dst, '--smdh=' + smdh])
     print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6))
+    if args.cia and name == 'parasite-eve':
+        dst = os.path.join(args.out, name + '.cia')
+        run([makerom, '-f', 'cia', '-target', 't', '-rsf', os.path.join(KIT, 'cia', 'cia.rsf'), '-elf', elf, '-icon', smdh,
+             '-banner', os.path.join(KIT, 'cia', 'banner.bnr'), '-o', dst])
+        print('Built', dst, '%.1f MB' % (os.path.getsize(dst) / 1e6), '(for your own console: please do not share it)')
 
 if __name__ == '__main__':
     main()

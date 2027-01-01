@@ -47,6 +47,16 @@ You need a New 3DS or New 3DS XL with Luma3DS and the Homebrew Launcher.
 
 The result is `out/parasite-eve.3dsx`.
 
+**A `.cia` for the HOME Menu (optional)**
+
+1. Download `makerom` from [Project_CTR](https://github.com/3DSGuy/Project_CTR/releases)
+   and put `makerom.exe` (on Linux and macOS `makerom`) next to `build.py`.
+2. Build as above. `out/parasite-eve.cia` appears beside the `.3dsx`.
+3. Install it with FBI. It uses the same `sdmc:/parasite-eve/` folder and the same saves.
+
+The `.cia` is for New 3DS only. It has run in an emulator, not yet on a console. It is
+a built game like the `.3dsx`, so please keep it for yourself (see Licences).
+
 The kit has been built on Linux with libraries compiled from devkitPro's public
 source, using GCC 13 and GCC 15. GitHub also builds it after every change with
 devkitPro's own packages, on Linux and, through `build.bat`, on Windows.
@@ -184,6 +194,7 @@ Never send disc files.
 | `port/hd_3ds.inc` | Finds and shows HD textures |
 | `port/letters_3ds.inc` | The finer letters, drawn from Roboto Slab |
 | `port/art_3ds.inc` | The finer menu labels and fight numbers, drawn from Roboto Slab and Roboto Condensed |
+| `cia/` | Settings, icon, and banner of the `.cia` |
 | `tools/hd-textures.html` | Makes a DuckStation pack ready for the 3DS, in a browser |
 | `port/plat_3ds.c` | Clocks, threads, sound, buttons, and log |
 | `port/spu_3ds.inc` | Makes the game's sound in a fraction of the time |
@@ -213,6 +224,7 @@ revisions of PsyZ and SDL that belong to it.
 - The finer letters, labels, and numbers are drawn from the fonts Roboto Slab and
   Roboto Condensed, which are under the Apache License 2.0.
 - SDL, libctru, and citro3d are under the zlib licence.
+- The HOME Menu banner uses the model of bannertool, under its [MIT licence](cia/LICENSE.bannertool.txt).
 - Parasite Eve belongs to Square Enix. This project is not connected with
   Square Enix, Nintendo, or the authors of the port.
 
