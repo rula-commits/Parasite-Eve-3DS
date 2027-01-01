@@ -48,8 +48,8 @@ You need a New 3DS or New 3DS XL with Luma3DS and the Homebrew Launcher.
 The result is `out/parasite-eve.3dsx`.
 
 The kit has been built on Linux with libraries compiled from devkitPro's public
-source, using GCC 13 and GCC 15. `build.bat` and the devkitPro installers have not
-been tested yet, so please open an issue if they fail.
+source, using GCC 13 and GCC 15. GitHub also builds it after every change with
+devkitPro's own packages, on Linux and, through `build.bat`, on Windows.
 
 ## Play
 
