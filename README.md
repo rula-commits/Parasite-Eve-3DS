@@ -9,7 +9,7 @@ US discs. It downloads the public source of
 with khasinski's permission. You still need your own US discs: no game data is included
 there or here, so please do not ask for it. With a ready-made version, go straight to [Play](#play).
 
-This is version "test 30". It has been tested in an emulator only, not yet on a
+This is version "test 31". It has been tested in an emulator only, not yet on a
 console; the HD textures of test 23 did run on one. It has not been played from start to finish yet.
 
 ![The touch screen: map, fight, save slots, and camera mode](docs/touch-screens.png)

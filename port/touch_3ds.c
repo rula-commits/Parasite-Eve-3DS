@@ -210,14 +210,14 @@ static const Button option_buttons[] = {
     {214, 4, 102, 40, A_EXTRAS, 0, "Extras", "More options"},
     {4, 200, 106, 36, A_TITLE, PADL1 | PADL2 | PADR1 | PADR2 | PADstart | PADselect, "Title screen", 0}, // the game's own way back
     {114, 200, 106, 36, A_QUIT, 0, "Quit game", 0},
-    {224, 200, 92, 36, A_OPTIONS, 0, "Close", 0}, {0}};
+    {224, 200, 92, 36, A_OPTIONS, 0, "Close", "B"}, {0}};
 static Button extra_buttons[16]; // two columns of switches, then Close
 static const Button *ExtraButtons(void) {
     if (!extra_buttons[0].w) {
         int n = MIN(Port_ExtraCount(), 10);
         for (int i = 0; i < n; i++)
             extra_buttons[i] = (Button){(short)(i & 1 ? 162 : 4), (short)(4 + i / 2 * 39), 154, 37, A_EXTRA, (u32)i, Port_ExtraName(i), 0};
-        extra_buttons[n] = (Button){224, 200, 92, 36, A_EXTRAS, 0, "Close", 0};
+        extra_buttons[n] = (Button){224, 200, 92, 36, A_EXTRAS, 0, "Close", "B"};
     }
     return extra_buttons;
 }
@@ -261,6 +261,15 @@ void __wrap_Mouse_NoteDialogueChoice(int left, int right, int y, int count) {
 bool Port_GameLoaded(void) { return g_AyaSaveState.max_hp && g_PlayerEntity && (u32)g_SceneDispatchCur != 0xA9400048u; } // not the title
 static int PickScreen(void) {
     bool loaded = Port_GameLoaded();
+    // The game goes on behind these screens. When it opens a menu or a fight begins, its own screen is needed.
+    static bool was_menu, was_fight;
+    bool menu = loaded && g_MenuWidgetCurrentNode, fight = loaded && g_GameStateFlags & 2;
+    if ((menu && !was_menu) || (fight && !was_fight)) {
+        if (extras) Port_ExtrasSave();
+        saves = options = extras = false;
+    }
+    was_menu = menu;
+    was_fight = fight;
     if (Port_CameraOn()) return S_CAMERA;
     if (saves) return S_SAVES;
     if (options) return extras ? S_EXTRAS : S_OPTIONS;
@@ -611,7 +620,7 @@ static void OpenSaves(void) {
         if (playing) *b++ = (Button){188, y, 62, 37, A_SAVE, (u32)i, "Save", 0};
         if (slot_used[i]) *b++ = (Button){254, y, 62, 37, A_LOAD, (u32)i, "Load", 0};
     }
-    *b++ = (Button){224, 200, 92, 36, A_SAVES, 0, "Close", 0};
+    *b++ = (Button){224, 200, 92, 36, A_SAVES, 0, "Close", "B"};
     *b = (Button){0};
     saves = true;
 }
@@ -670,6 +679,13 @@ static unsigned pad_until;
 
 static void Press(const Button *b, int x, int y);
 u32 Port_TouchPad(void) { return pad_now; }
+// The B button: closes what "Close" would close.
+bool Port_TouchPanel(void) { return saves || options; }
+void Port_TouchClose(void) {
+    if (saves) saves = false;
+    else if (extras) { extras = false; Port_ExtrasSave(); }
+    else options = false;
+}
 
 static void Press(const Button *b, int x, int y) {
     bool ask = b->action == A_TITLE || b->action == A_QUIT || (b->action == A_SAVE && slot_used[b->pad]) || (b->action == A_LOAD && Port_GameLoaded());

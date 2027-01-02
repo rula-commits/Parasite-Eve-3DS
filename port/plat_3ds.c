@@ -448,6 +448,8 @@ static volatile bool quit; // acted on by the game's own thread, in VSync
 static bool touch_on;
 __attribute__((weak)) void Port_TouchFrame(bool down, int x, int y) { (void)down; (void)x; (void)y; }
 __attribute__((weak)) uint32_t Port_TouchPad(void) { return 0; }
+__attribute__((weak)) bool Port_TouchPanel(void) { return false; }
+__attribute__((weak)) void Port_TouchClose(void) {}
 bool Port_WantsQuit(void) { return quit; }
 void Port_Quit(void) { Port_Log("Quit button"); quit = true; }
 int Psyz_QuitRequested(void) { return 0; } // the game asks on its interrupt thread, too early to stop there
@@ -490,6 +492,7 @@ static void CameraKeys(void) {
     hidCircleRead(&c);
     irrstCstickRead(&s);
     if (!Port_CameraOn()) {
+        if (touch_on && down & KEY_B && Port_TouchPanel()) { Port_TouchClose(); Port_ReleasePads(); }
         pushed = touch_on && !Port_CameraBusy() && abs(s.dx) + abs(s.dy) > 60 ? pushed + 1 : 0;
         if (pushed == 20) Port_CameraOpen(); // a third of a second, so that a touch does not do it
         return;
@@ -516,6 +519,7 @@ void Psyz_PadsPoll(void) {
         {KEY_START, PADstart}, {KEY_SELECT, PADselect}};
     hidScanInput();
     u32 keys = hidKeysHeld(), pressed = 0;
+    if (touch_on && Port_TouchPanel()) keys &= ~KEY_B; // closes the panel: not for the game
     pressed |= touch_on ? Port_TouchPad() : 0;
     for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
         if (keys & map[i].key) pressed |= map[i].pad;

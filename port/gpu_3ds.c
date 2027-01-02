@@ -527,9 +527,10 @@ static void InvalidateTextures(int x, int y, int w, int h) {
             int px, py, pw;
             PageRect(e, &px, &py, &pw);
             if (y < py + 256 && y + h > py) {
-                if (e->twin != TWIN_NONE || px + pw > VW) {
-                    hit = ~0ull;
-                } else if (x < px + pw && x + w > px) {
+                // A page at the right edge goes on at the left one, so its last columns may lie in the picture itself.
+                if (e->twin != TWIN_NONE) hit = ~0ull;
+                else for (; px + pw > 0; px -= VW) {
+                    if (x >= px + pw || x + w <= px) continue;
                     int per = 32 >> (2 - e->depth); // halfwords across one cell
                     int c0 = (Max(x, px) - px) / per, c1 = (Min(x + w, px + pw) - px - 1) / per;
                     int r0 = (Max(y, py) - py) >> 5, r1 = (Min(y + h, py + 256) - py - 1) >> 5;
